@@ -1,0 +1,57 @@
+# Pipo & Friends (`kidstube`) — Project Brief
+
+## 1. Goal
+
+Build an automated pipeline that creates original, AI-generated **30–60 second kids' Shorts** for the YouTube channel **Pipo & Friends**, powered by trend-based script generation and an analytics-driven optimizer.
+
+---
+
+## 2. Pipeline Steps
+
+1. **Topic Engine** — Selects topics across evergreen seeds, trends/seasonal themes, and experiments.
+2. **Script Generator + Validation** — Generates structured multi-scene scripts (`hook`, `scenes`, `lesson_or_fact`, `description`, `hashtags`) and validates schema, age-appropriateness, word count, and duration bounds.
+3. **Voice** — Synthesizes per-character speech audio and word-level timings.
+4. **Visuals** — Maintains an original character/background asset library and composes assets into scene frames.
+5. **Render** — Combines scene visuals, motion effects, captions, voice audio, and background music via FFmpeg into vertical `1080x1920` Shorts and thumbnails.
+6. **Safety Check** — Enforces kids' safety rules, blocks copyrighted/existing-IP terms, and flags scripts/videos for human review.
+7. **Review Queue** — Holds rendered videos in a local review queue (web UI and CLI) for human approval or rejection before publishing.
+8. **YouTube Upload** — Publishes approved videos via guarded YouTube upload logic.
+9. **Analytics + Bandit Optimizer** — Tracks performance metrics and uses a multi-armed bandit optimizer to guide future topic, format, hook, and style choices.
+
+---
+
+## 3. Fixed Decisions
+
+- **Open-source / free tools only:** No paid APIs.
+- **Compute split (light Mac / heavy Kaggle):**
+  - The **Mac** stays lightly loaded and only runs development with mock providers, the local review queue (`review`), fetching (`fetch`), and YouTube uploads (`publish`).
+  - Heavy AI and media work (**LLM, TTS, visual asset generation, and FFmpeg rendering**) runs in a **Kaggle GPU notebook** (`kidstube/kaggle/`).
+- **Mockable provider architecture:** Every provider (`llm`, `tts`, `image`, `youtube`) stays mockable; real providers are selected via `config/settings.yaml` (or preset files such as `config/settings.kaggle.yaml`).
+  > **Implementation status note:** Real providers **`local_hf_4bit`**, **`kokoro`**, and **`flux2_klein`** are **NOT implemented yet**. Currently, `app/providers/factory.py` only instantiates `mock` providers and raises `NotImplementedError` for any non-mock provider.
+- **Safety & upload defaults:** Uploads default to `private` and `self_declared_made_for_kids: true`, with the human `review_required` queue always kept on.
+- **100% original content & characters:** All stories, scripts, visuals, and cast (e.g., Pipo, Luna, Bobo, Grumpo, Trixy, Professor Hoot) are original; no existing third-party IP.
+- **Real content variety:** Content must have genuine variety across topics, hooks, formats, scenes, and lessons (not repetitive templates) to comply with YouTube's rules against repetitive/inauthentic content.
+
+---
+
+## 4. Phase List & Status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| **Phase 1** | Core project skeleton, config/character bible, SQLite ORM & Alembic schema, mock providers, safety checker, FFmpeg renderer, FastAPI + CLI | **Done** |
+| **Compute Split** | Resumable `batch` CLI, `fetch`, `review` queue (UI + CLI), `publish` guardrails, and Kaggle GPU notebook/script (`kidstube/kaggle/`) | **Done** |
+| **Phase 2** | Real LLM provider (`local_hf_4bit`), real script generator, validation + retries, and enhanced safety checks | **Next** |
+| **Phase 3** | Kokoro TTS (`kokoro`), FLUX.2 Klein assets (`flux2_klein`), and asset-library scene composition | **Planned** |
+| **Phase 4** | Real YouTube OAuth upload (`youtube_oauth`) | **Planned** |
+| **Phase 5** | Trend engine | **Planned** |
+| **Phase 6** | Analytics ingestion + bandit optimizer | **Planned** |
+| **Phase 7** | Multilingual support, batch scaling, and dashboard | **Planned** |
+
+---
+
+## 5. Working Rules
+
+- Build **one phase at a time**.
+- **Show the plan first** before implementing a phase.
+- **Stop after each phase** for review before moving on.
+- Keep **`ruff`**, **`mypy`**, and **`pytest`** green at all times (`ruff check app tests kaggle`, `mypy app`, `pytest -v`).
