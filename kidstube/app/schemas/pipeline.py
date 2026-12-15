@@ -1,0 +1,283 @@
+"""Pydantic schemas for the end-to-end Shorts generation pipeline."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class TopicCandidate(BaseModel):
+    """Selected topic feeding script generation."""
+
+    topic_key: str
+    title: str
+    theme: str
+    format_id: str
+    category: Literal["evergreen", "trend_seasonal", "experiment"] = "evergreen"
+    source: str = "evergreen_seed"
+    score: float = 1.0
+    language: str = "en"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class SceneLine(BaseModel):
+    """Single dialogue/visual beat inside a Short script."""
+
+    scene_number: int = Field(ge=1)
+    speaker_id: str
+    speaker_name: str
+    line: str = Field(min_length=3)
+    on_screen_caption: str = Field(min_length=2)
+    visual_prompt: str = Field(min_length=10)
+    action_hint: str = "cheerful"
+    motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
+
+
+class ScriptDraft(BaseModel):
+    """Structured script output produced by an LLMProvider."""
+
+    title: str = Field(min_length=5, max_length=100)
+    format_id: str
+    language: str = "en"
+    hook: str = Field(min_length=5)
+    hook_type: str = "curiosity_question"
+    scenes: list[SceneLine] = Field(min_length=3, max_length=8)
+    lesson_or_fact: str = Field(min_length=5)
+    description: str = Field(min_length=10)
+    hashtags: list[str] = Field(min_length=2, max_length=8)
+    estimated_duration_sec: float = Field(ge=30.0, le=60.0)
+
+    @property
+    def all_spoken_text(self) -> str:
+        return " ".join([self.hook] + [scene.line for scene in self.scenes])
+
+    @property
+    def spoken_word_count(self) -> int:
+        return len(self.all_spoken_text.split())
+
+    @property
+    def characters_used(self) -> list[str]:
+        seen: list[str] = []
+        for scene in self.scenes:
+            if scene.speaker_id not in seen:
+                seen.append(scene.speaker_id)
+        return seen
+
+
+class WordTiming(BaseModel):
+    """Word-level audio timestamp for burned-in caption synchronization."""
+
+    word: str
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(ge=0.0)
+    scene_number: int = Field(ge=0)
+    speaker_id: str
+
+
+class SceneAudioTiming(BaseModel):
+    """Start/end bounds for a scene or hook audio segment."""
+
+    scene_number: int = Field(ge=0)
+    speaker_id: str
+    audio_path: str
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(ge=0.0)
+
+
+class VoiceSynthesisResult(BaseModel):
+    """Full synthesized voice track and word timings for a script."""
+
+    combined_audio_path: str
+    duration_sec: float = Field(gt=0.0)
+    word_timings: list[WordTiming]
+    scene_timings: list[SceneAudioTiming]
+    provider_name: str
+    language: str = "en"
+
+
+class VisualAsset(BaseModel):
+    """Generated scene image or title/thumbnail card."""
+
+    scene_number: int = Field(ge=0)
+    image_path: str
+    prompt_used: str
+    character_ids: list[str]
+    motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
+    provider_name: str
+
+
+class RenderResult(BaseModel):
+    """Rendered 9:16 MP4 video and thumbnail artifacts."""
+
+    video_path: str
+    thumbnail_path: str
+    bgm_audio_path: str
+    duration_sec: float = Field(ge=30.0, le=60.0)
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    captions_count: int = 0
+    ffmpeg_command: str = ""
+
+
+class SafetyCheckResult(BaseModel):
+    """Safety validation report for script or visual frames."""
+
+    stage: Literal["script", "frames"]
+    passed: bool
+    flagged_for_review: bool = False
+    reasons: list[str] = Field(default_factory=list)
+
+
+class UploadRequest(BaseModel):
+    """YouTube upload payload enforcing Private + Made-for-Kids defaults."""
+
+    video_path: str
+    thumbnail_path: str | None = None
+    title: str
+    description: str
+    tags: list[str] = Field(default_factory=list)
+    language: str = "en"
+    privacy_status: Literal["private", "unlisted", "public"] = "private"
+    self_declared_made_for_kids: bool = True
+    scheduled_publish_at: datetime | None = None
+
+    @field_validator("self_declared_made_for_kids")
+    @classmethod
+    def require_made_for_kids(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Every upload must set self_declared_made_for_kids=True.")
+        return value
+
+
+class UploadResult(BaseModel):
+    """Response from YouTubeProvider upload."""
+
+    external_video_id: str | None = None
+    status: Literal["skipped_phase_1", "pending_review", "uploaded_private", "scheduled"] = (
+        "skipped_phase_1"
+    )
+    privacy_status: Literal["private", "unlisted", "public"] = "private"
+    self_declared_made_for_kids: bool = True
+    provider_name: str
+
+
+class MockRunSummary(BaseModel):
+    """Complete result returned after running the Phase 1 local mock pipeline."""
+
+    run_id: str
+    topic_id: int
+    script_id: int
+    video_id: int
+    render_job_id: int
+    title: str
+    format_id: str
+    language: str
+    spoken_word_count: int
+    video_path: str
+    thumbnail_path: str
+    combined_audio_path: str
+    duration_sec: float
+    width: int
+    height: int
+    characters_used: list[str]
+    upload_status: str
+
+
+class BatchVideoMetadata(BaseModel):
+    """Portable per-video metadata JSON written alongside each MP4 in batch outputs."""
+
+    batch_index: int = Field(ge=0)
+    run_id: str
+    topic_key: str
+    topic_seed_id: str | None = None
+    title: str
+    description: str
+    hashtags: list[str]
+    format_id: str
+    category: str
+    language: str
+    hook: str
+    hook_type: str
+    lesson_or_fact: str
+    spoken_word_count: int
+    duration_sec: float
+    width: int
+    height: int
+    fps: int
+    characters_used: list[str]
+    scenes: list[SceneLine]
+    video_filename: str
+    thumbnail_filename: str
+    providers: dict[str, str]
+    privacy_status: Literal["private", "unlisted", "public"] = "private"
+    self_declared_made_for_kids: bool = True
+    created_at: str
+
+
+class BatchCheckpointItem(BaseModel):
+    """Completed video record tracked inside checkpoint.json for resumability."""
+
+    batch_index: int = Field(ge=0)
+    run_id: str
+    topic_seed_id: str | None = None
+    format_id: str
+    title: str
+    video_path: str
+    thumbnail_path: str
+    metadata_path: str
+    status: Literal["completed"] = "completed"
+
+
+class BatchCheckpoint(BaseModel):
+    """Resumable checkpoint persisted after every completed video in a batch."""
+
+    batch_id: str
+    target_n: int = Field(ge=1)
+    completed_indices: list[int] = Field(default_factory=list)
+    items: list[BatchCheckpointItem] = Field(default_factory=list)
+    failed_indices: dict[str, str] = Field(default_factory=dict)
+    updated_at: str
+
+
+class BatchRunSummary(BaseModel):
+    """Summary returned by `python -m app.cli batch --n N --out DIR`."""
+
+    batch_id: str
+    out_dir: str
+    checkpoint_path: str
+    requested_n: int
+    newly_rendered: int
+    resumed_skipped: int
+    total_completed: int
+    items: list[BatchCheckpointItem]
+
+
+class FetchSummary(BaseModel):
+    """Summary returned by `python -m app.cli fetch` after importing Kaggle outputs."""
+
+    source: str
+    dest_dir: str
+    imported_count: int
+    skipped_existing_count: int
+    imported_video_ids: list[int] = Field(default_factory=list)
+
+
+class ReviewDecisionResult(BaseModel):
+    """Outcome of approving or rejecting a video in the Mac review queue."""
+
+    video_id: int
+    run_id: str
+    title: str
+    review_status: Literal["pending_review", "approved", "rejected"]
+    notes: str = ""
+
+
+class PublishBatchSummary(BaseModel):
+    """Summary returned by `python -m app.cli publish`."""
+
+    attempted_count: int
+    published_count: int
+    results: list[dict[str, Any]] = Field(default_factory=list)

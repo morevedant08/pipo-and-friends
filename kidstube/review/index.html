@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipo &amp; Friends — Review Queue</title>
+  <style>
+    :root {
+      --bg: #f6f8fc;
+      --card: #ffffff;
+      --ink: #1e2433;
+      --muted: #5c6578;
+      --accent: #2a9d8f;
+      --approve: #16a34a;
+      --reject: #dc2626;
+      --border: #dfe5ef;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      margin: 0;
+      padding: 24px;
+    }
+    header {
+      max-width: 1100px;
+      margin: 0 auto 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .subtitle { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    .filters { display: flex; gap: 8px; }
+    .filters button {
+      border: 1px solid var(--border);
+      background: var(--card);
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .filters button.active {
+      background: var(--accent);
+      color: white;
+      border-color: var(--accent);
+    }
+    .grid {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    }
+    .media {
+      background: #10141f;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      max-height: 420px;
+    }
+    video { max-height: 420px; width: 100%; object-fit: contain; }
+    .body { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; font-size: 0.78rem; }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #eef2f7;
+      font-weight: 600;
+    }
+    .badge.pending_review { background: #fef3c7; color: #92400e; }
+    .badge.approved { background: #dcfce7; color: #166534; }
+    .badge.rejected { background: #fee2e2; color: #991b1b; }
+    .title { font-weight: 700; font-size: 1.05rem; }
+    .lesson { font-size: 0.88rem; color: var(--muted); }
+    .actions { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
+    .actions button {
+      flex: 1;
+      padding: 9px 12px;
+      border: none;
+      border-radius: 8px;
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-approve { background: var(--approve); }
+    .btn-reject { background: var(--reject); }
+    .empty { max-width: 1100px; margin: 40px auto; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Pipo &amp; Friends — Review Queue</h1>
+      <div class="subtitle">Local Mac review before Private + Made-for-Kids YouTube upload</div>
+    </div>
+    <div class="filters">
+      <button onclick="setFilter('')" id="f-all" class="active">All</button>
+      <button onclick="setFilter('pending_review')" id="f-pending_review">Pending</button>
+      <button onclick="setFilter('approved')" id="f-approved">Approved</button>
+      <button onclick="setFilter('rejected')" id="f-rejected">Rejected</button>
+    </div>
+  </header>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty" style="display:none;">
+    No videos in this view yet. Run <code>kidstube run-mock</code> or <code>kidstube fetch</code>.
+  </div>
+
+  <script>
+    let currentFilter = '';
+    function setFilter(status) {
+      currentFilter = status;
+      document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
+      document.getElementById('f-' + (status || 'all')).classList.add('active');
+      loadQueue();
+    }
+    async function decide(videoId, action) {
+      await fetch(`/review/${videoId}/${action}`, { method: 'POST' });
+      loadQueue();
+    }
+    async function loadQueue() {
+      const q = currentFilter ? `?status=${encodeURIComponent(currentFilter)}` : '';
+      const res = await fetch('/review/items' + q);
+      const items = await res.json();
+      const grid = document.getElementById('grid');
+      const empty = document.getElementById('empty');
+      grid.innerHTML = '';
+      if (!items.length) {
+        empty.style.display = 'block';
+        return;
+      }
+      empty.style.display = 'none';
+      for (const item of items) {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="media">
+            <video controls preload="metadata" poster="/review/media/${item.video_id}/thumb">
+              <source src="/review/media/${item.video_id}/video" type="video/mp4" />
+            </video>
+          </div>
+          <div class="body">
+            <div class="badges">
+              <span class="badge ${item.review_status}">${item.review_status}</span>
+              <span class="badge">${item.format_id}</span>
+              <span class="badge">${item.duration_sec.toFixed(1)}s</span>
+              <span class="badge">privacy: ${item.privacy_status}</span>
+              <span class="badge">kids: ${item.made_for_kids}</span>
+            </div>
+            <div class="title">#${item.video_id} — ${item.title}</div>
+            <div class="lesson">${item.lesson_or_fact || item.description}</div>
+            <div class="actions">
+              <button class="btn-approve" onclick="decide(${item.video_id}, 'approve')">Approve</button>
+              <button class="btn-reject" onclick="decide(${item.video_id}, 'reject')">Reject</button>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+    }
+    loadQueue();
+  </script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Secrets & local data
+.env
+*.pem
+*.json
+!config/*.json
+!tests/**/*.json
+data/
+artifacts/
+logs/
+*.db
+*.sqlite3
+
+# OS
+.DS_Store

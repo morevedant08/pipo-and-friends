@@ -1,0 +1,45 @@
+festivals:
+  - id: "world_kindness_day"
+    name: "Kindness & Sharing Week"
+    month: 11
+    day: 13
+    lead_days: 7
+    countries: ["US", "GB", "CA", "AU", "IN"]
+    theme_prompt: "Celebrating tiny everyday acts of kindness and sharing with friends"
+    suggested_format: "moral_mini_story"
+
+  - id: "holi_colours"
+    name: "Festival of Colours"
+    month: 3
+    day: 14
+    lead_days: 7
+    countries: ["IN", "US", "GB"]
+    theme_prompt: "Learning primary and rainbow colours through cheerful springtime play"
+    suggested_format: "festival_seasonal"
+
+  - id: "earth_day"
+    name: "Earth Day"
+    month: 4
+    day: 22
+    lead_days: 7
+    countries: ["US", "GB", "CA", "AU", "IN", "ES", "BR"]
+    theme_prompt: "Planting a tiny seed and caring for trees, water, and little bugs"
+    suggested_format: "good_habits"
+
+  - id: "diwali_lights"
+    name: "Festival of Lights"
+    month: 10
+    day: 20
+    lead_days: 10
+    countries: ["IN", "US", "GB", "CA"]
+    theme_prompt: "Warm lanterns, tidying up together, and sharing sweet treats with neighbours"
+    suggested_format: "festival_seasonal"
+
+  - id: "winter_sharing"
+    name: "Winter Cozy Sharing Season"
+    month: 12
+    day: 20
+    lead_days: 10
+    countries: ["US", "GB", "CA", "AU", "ES", "BR"]
+    theme_prompt: "Sharing warm scarves and homemade paper stars on a chilly day"
+    suggested_format: "festival_seasonal"

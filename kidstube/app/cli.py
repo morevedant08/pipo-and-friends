@@ -1,0 +1,229 @@
+"""Command-line entrypoint for kidstube (Mac review/publish & Kaggle batch execution)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from app.core.config import load_config
+from app.core.logging import setup_logging
+from app.db.session import create_db_engine, create_session_factory, init_db
+from app.pipeline.batch import run_batch_pipeline
+from app.pipeline.runner import run_mock_pipeline
+from app.publish.kaggle_fetch import fetch_kaggle_batch
+from app.publish.publisher import publish_approved_videos
+from app.publish.review_queue import list_review_items, set_review_decision
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kidstube",
+        description="Pipo & Friends — Automated AI kids' Shorts pipeline CLI",
+    )
+    parser.add_argument(
+        "--settings",
+        default=None,
+        help="Optional path to alternate settings YAML (e.g. config/settings.kaggle.yaml)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("init-db", help="Create database tables if they do not exist")
+
+    run_mock = sub.add_parser(
+        "run-mock",
+        help="Execute one local mock pipeline run and render a 9:16 MP4",
+    )
+    run_mock.add_argument(
+        "--seed",
+        default=None,
+        help="Optional evergreen seed ID from config/settings.yaml (e.g. sharing_blocks)",
+    )
+    run_mock.add_argument(
+        "--format",
+        dest="format_override",
+        default=None,
+        help="Optional format ID override from config/formats.yaml (e.g. fun_fact, quiz_time)",
+    )
+
+    batch_cmd = sub.add_parser(
+        "batch",
+        help="Render N Shorts resumably into --out DIR (mock locally, real models on Kaggle)",
+    )
+    batch_cmd.add_argument("--n", type=int, required=True, help="Number of Shorts to generate")
+    batch_cmd.add_argument("--out", required=True, help="Output directory for MP4 + JSON files")
+    batch_cmd.add_argument(
+        "--format",
+        dest="format_override",
+        default=None,
+        help="Optional format override for all videos in the batch",
+    )
+    batch_cmd.add_argument(
+        "--keep-work",
+        action="store_true",
+        help="Keep intermediate scene/audio working directories under <out>/_work",
+    )
+    batch_cmd.add_argument(
+        "--settings",
+        default=argparse.SUPPRESS,
+        help="Optional path to alternate settings YAML (e.g. config/settings.kaggle.yaml)",
+    )
+
+    fetch_cmd = sub.add_parser(
+        "fetch",
+        help="Download Kaggle batch outputs via Kaggle API (or --from-dir) into local review queue",
+    )
+    fetch_cmd.add_argument("--kernel", default=None, help="Kaggle kernel slug (owner/notebook)")
+    fetch_cmd.add_argument("--out", default=None, help="Local destination directory")
+    fetch_cmd.add_argument(
+        "--from-dir",
+        default=None,
+        help="Import already-downloaded batch folder without invoking Kaggle API",
+    )
+
+    review_cmd = sub.add_parser(
+        "review",
+        help="Start lightweight Mac review UI or inspect/approve/reject videos via CLI",
+    )
+    review_cmd.add_argument("--host", default="127.0.0.1")
+    review_cmd.add_argument("--port", type=int, default=8000)
+    review_cmd.add_argument("--list", action="store_true", help="Print review queue as JSON")
+    review_cmd.add_argument("--status", default=None, help="Filter --list by review status")
+    review_cmd.add_argument("--approve", type=int, default=None, help="Approve video ID")
+    review_cmd.add_argument("--reject", type=int, default=None, help="Reject video ID")
+    review_cmd.add_argument("--notes", default="", help="Optional review decision notes")
+
+    publish_cmd = sub.add_parser(
+        "publish",
+        help="Upload approved videos to YouTube (Private + Made for Kids by default)",
+    )
+    publish_cmd.add_argument(
+        "--video-id",
+        type=int,
+        default=None,
+        help="Publish a specific approved video ID (otherwise publishes all approved videos)",
+    )
+
+    serve = sub.add_parser("serve", help="Start the FastAPI server")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    settings_path = Path(args.settings) if args.settings else None
+    config = load_config(settings_file=settings_path)
+    setup_logging(config.env.log_level)
+
+    if args.command == "init-db":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        print(f"Database initialized at {config.env.database_url}")
+        return 0
+
+    if args.command == "run-mock":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        SessionLocal = create_session_factory(engine)
+        with SessionLocal() as session:
+            summary = run_mock_pipeline(
+                config=config,
+                session=session,
+                topic_seed_id=args.seed,
+                format_override=args.format_override,
+            )
+        print(json.dumps(summary.model_dump(), indent=2))
+        return 0
+
+    if args.command == "batch":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        SessionLocal = create_session_factory(engine)
+        with SessionLocal() as session:
+            batch_summary = run_batch_pipeline(
+                config=config,
+                session=session,
+                n=args.n,
+                out_dir=Path(args.out),
+                format_override=args.format_override,
+                keep_work_dirs=args.keep_work,
+            )
+        print(json.dumps(batch_summary.model_dump(), indent=2))
+        return 0
+
+    if args.command == "fetch":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        SessionLocal = create_session_factory(engine)
+        with SessionLocal() as session:
+            fetch_summary = fetch_kaggle_batch(
+                config=config,
+                session=session,
+                kernel_slug=args.kernel,
+                out_dir=Path(args.out) if args.out else None,
+                from_dir=Path(args.from_dir) if args.from_dir else None,
+            )
+        print(json.dumps(fetch_summary.model_dump(), indent=2))
+        return 0
+
+    if args.command == "review":
+        if args.list or args.approve is not None or args.reject is not None:
+            engine = create_db_engine(config.env.database_url)
+            init_db(engine)
+            SessionLocal = create_session_factory(engine)
+            with SessionLocal() as session:
+                if args.approve is not None:
+                    res = set_review_decision(
+                        session=session,
+                        video_id=args.approve,
+                        decision="approved",
+                        notes=args.notes,
+                    )
+                    print(json.dumps(res.model_dump(), indent=2))
+                    return 0
+                if args.reject is not None:
+                    res = set_review_decision(
+                        session=session,
+                        video_id=args.reject,
+                        decision="rejected",
+                        notes=args.notes,
+                    )
+                    print(json.dumps(res.model_dump(), indent=2))
+                    return 0
+                items = list_review_items(session=session, status_filter=args.status)
+                print(json.dumps(items, indent=2))
+                return 0
+
+        print(f"Starting lightweight Mac Review UI at http://{args.host}:{args.port}/review")
+        uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
+        return 0
+
+    if args.command == "publish":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        SessionLocal = create_session_factory(engine)
+        with SessionLocal() as session:
+            pub_summary = publish_approved_videos(
+                config=config,
+                session=session,
+                video_id=args.video_id,
+            )
+        print(json.dumps(pub_summary.model_dump(), indent=2))
+        return 0
+
+    if args.command == "serve":
+        uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

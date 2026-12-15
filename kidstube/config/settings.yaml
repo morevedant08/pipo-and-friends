@@ -1,0 +1,92 @@
+channel:
+  name: "Pipo & Friends"
+  codename: "kidstube"
+  default_language: "en"
+
+audience:
+  target_age_min: 4
+  target_age_max: 7
+  reading_level: "ages_4_7_simple"
+  max_words_per_sentence: 10
+  min_spoken_words: 75
+  max_spoken_words: 150
+
+providers:
+  # Local Mac stays light with "mock". Real providers are selected here (e.g. in settings.kaggle.yaml):
+  # llm:   mock | local_hf_4bit | openai | gemini
+  # tts:   mock | kokoro | elevenlabs
+  # image: mock | flux2_klein
+  # youtube: mock | youtube_oauth
+  llm: "mock"
+  tts: "mock"
+  image: "mock"
+  youtube: "mock"
+
+kaggle:
+  kernel_slug: ""
+  remote_output_dir: "/kaggle/working/kidstube_batch"
+  local_fetch_dir: "data/fetched_batches"
+  llm_model_id: "Qwen/Qwen2.5-7B-Instruct"
+  llm_load_in_4bit: true
+  tts_model_id: "hexgrad/Kokoro-82M"
+  image_model_id: "black-forest-labs/FLUX.2-klein-4B"
+
+topics:
+  mix_weights:
+    evergreen: 0.70
+    trend_seasonal: 0.20
+    experiment: 0.10
+  evergreen_seeds:
+    - id: "sharing_blocks"
+      title: "Grumpo Learns to Share the Tallest Block Tower"
+      theme: "Sharing toys makes building towers twice as tall and twice as fun"
+      format: "moral_mini_story"
+      category: "evergreen"
+    - id: "why_stars_twinkle"
+      title: "Why Do Stars Twinkle in the Night Sky?"
+      theme: "Simple kid-friendly science about twinkling starlight through Earth's air"
+      format: "fun_fact"
+      category: "evergreen"
+    - id: "trixy_cookie_crumbs"
+      title: "Trixy and the Trail of Blueberry Crumbs"
+      theme: "Telling the truth right away instead of hiding small mistakes"
+      format: "funny_moment"
+      category: "evergreen"
+    - id: "wash_hands_song"
+      title: "Bubbly Soap Twenty-Second Handwash Song"
+      theme: "Healthy habit of washing muddy paws before snack time"
+      format: "good_habits"
+      category: "evergreen"
+    - id: "hoot_animal_quiz"
+      title: "Professor Hoot's Sleepy Animal Quiz"
+      theme: "Guessing which animal sleeps standing up or upside down"
+      format: "quiz_time"
+      category: "evergreen"
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  min_duration_sec: 30
+  max_duration_sec: 60
+  title_card_sec: 2.0
+  outro_card_sec: 2.0
+  caption_max_words_per_chunk: 4
+  bgm_volume_db: -18.0
+  video_codec: "libx264"
+  audio_codec: "aac"
+  crf: 21
+
+safety:
+  max_script_retries: 3
+  block_copyrighted_terms: true
+  require_human_review_on_flag: true
+
+publish:
+  default_privacy_status: "private"
+  self_declared_made_for_kids: true
+  publish_mode: "review_required"
+
+storage:
+  artifacts_dir: "artifacts"
+  data_dir: "data"

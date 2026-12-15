@@ -1,0 +1,127 @@
+channel_name: "Pipo & Friends"
+max_characters: 6
+art_style:
+  name: "flat 2D storybook vector"
+  prompt_suffix: "flat 2D storybook vector illustration, thick clean dark outlines, vibrant solid colours, simple rounded shapes, warm uncluttered pastel storybook background, child-friendly, 100% original character design"
+  negative_prompt: "scary, violent, realistic photo, 3D render, gritty, dark horror, copyrighted cartoon characters, text watermark"
+
+rules:
+  - "Only characters defined in this bible may speak or appear."
+  - "All content must be 100% original with zero references to copyrighted characters, songs, or catchphrases."
+  - "Mischievous characters (Grumpo, Trixy) are playful and never scary, aggressive, or violent."
+  - "Any bad behaviour must end with a funny or gentle consequence and a clear, positive lesson."
+
+characters:
+  - id: "pipo"
+    name: "Pipo"
+    role: "Curious, kind lead explorer (audience stand-in)"
+    is_optional: false
+    appearance: "Round mango-yellow fox-cub with warm cream cheeks, big fluffy white-tipped tail, bright friendly eyes, and a small bright green explorer scarf."
+    fixed_image_prompt: "Pipo, a cute round mango-yellow fox-cub with a big fluffy white-tipped tail and a small green explorer scarf around his neck, cheerful curious expression, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Curious, enthusiastic, kind, encourages friends to ask questions and work together."
+    voice_style:
+      tone: "bright, warm, youthful, upbeat"
+      pitch_hz: 310
+      speaking_rate_wpm: 140
+    catchphrase: "Ooh, let's find out!"
+    behaviour_represented: "Curiosity, kindness, inclusion, and asking questions"
+    palette:
+      primary: "#FFB703"
+      secondary: "#FFF3D6"
+      accent: "#2A9D8F"
+      outline: "#2B2D42"
+
+  - id: "luna"
+    name: "Luna"
+    role: "Clever friend who explains facts clearly"
+    is_optional: false
+    appearance: "Soft lavender bunny with tall rounded ears, a bright yellow star mark on her right ear, gentle round eyes, and a tiny sky-blue collar."
+    fixed_image_prompt: "Luna, a cute soft lavender bunny with tall floppy ears and a crisp golden star mark on one ear, gentle smiling face, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Clever, calm, observant, loves sharing simple nature and everyday science facts."
+    voice_style:
+      tone: "gentle, clear, expressive, friendly"
+      pitch_hz: 350
+      speaking_rate_wpm: 135
+    catchphrase: "Fun fact time!"
+    behaviour_represented: "Love of learning, patience, and explaining things simply"
+    palette:
+      primary: "#C7A4FF"
+      secondary: "#F5EEFF"
+      accent: "#FFD166"
+      outline: "#2B2D42"
+
+  - id: "bobo"
+    name: "Bobo"
+    role: "Big, gentle, clumsy friend who teaches kindness"
+    is_optional: false
+    appearance: "Plump soft grey-green hippo with big rounded cheeks, tiny stubby ears, and a cozy coral polka-dot patch."
+    fixed_image_prompt: "Bobo, a plump soft grey-green baby hippo with big round cheeks, kind wide smile, clumsy sweet posture, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Sweet-hearted, a little clumsy, always quick to apologize, hug, and help friends."
+    voice_style:
+      tone: "warm, bubbly, slightly deeper soft voice"
+      pitch_hz: 215
+      speaking_rate_wpm: 125
+    catchphrase: "Oopsie! Let's help!"
+    behaviour_represented: "Gentleness, empathy, helping others, and bouncing back from clumsy mistakes"
+    palette:
+      primary: "#8FA89B"
+      secondary: "#D8E4DD"
+      accent: "#F4845F"
+      outline: "#2B2D42"
+
+  - id: "grumpo"
+    name: "Grumpo"
+    role: "Mischievous friend who refuses to share at first, then learns the lesson"
+    is_optional: false
+    appearance: "Small round spiky teal hedgehog-monster with soft turquoise spikes, stubby paws, and a funny permanent grumpy frown (cute, never scary)."
+    fixed_image_prompt: "Grumpo, a cute small spiky teal hedgehog-monster with soft rounded teal spikes and a silly grumpy frown, arms crossed playfully, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Dramatically grumpy and protective of toys at first, but soft-hearted once he sees sharing is more fun."
+    voice_style:
+      tone: "playfully gruff, dramatic cartoon grumble, comical"
+      pitch_hz: 245
+      speaking_rate_wpm: 132
+    catchphrase: "Mine!"
+    behaviour_represented: "Learning to share, turn-taking, and noticing how sharing makes playtime better"
+    palette:
+      primary: "#2EC4B6"
+      secondary: "#CBF3F0"
+      accent: "#FF9F1C"
+      outline: "#2B2D42"
+
+  - id: "trixy"
+    name: "Trixy"
+    role: "Sneaky prankster who tells small fibs, gets caught in a funny way, and apologises"
+    is_optional: false
+    appearance: "Playful orange-and-violet raccoon with a fluffy violet-and-orange striped tail, cute rounded cheek tufts, and mischievous sparkling eyes."
+    fixed_image_prompt: "Trixy, a playful orange-and-violet raccoon with a big striped orange-and-violet tail and mischievous cheerful eyes, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Witty, giggly prankster who tries silly fibs, gets harmlessly caught by a funny clue, and always owns up and says sorry."
+    voice_style:
+      tone: "bouncy, giggly, quick-witted, playful"
+      pitch_hz: 335
+      speaking_rate_wpm: 145
+    catchphrase: "Wasn't me... okay, it was me!"
+    behaviour_represented: "Honesty, owning up to small mistakes, and apologising sincerely"
+    palette:
+      primary: "#FF7B00"
+      secondary: "#8338EC"
+      accent: "#FFE5EC"
+      outline: "#2B2D42"
+
+  - id: "professor_hoot"
+    name: "Professor Hoot"
+    role: "Wise, playful owl who runs quizzes"
+    is_optional: true
+    appearance: "Plump warm-brown and cream owl wearing oversized bright blue round glasses and a tiny red bow tie."
+    fixed_image_prompt: "Professor Hoot, a friendly plump storybook owl wearing big round glasses and a tiny red bow tie, holding a pointer feather, flat 2D storybook vector, thick outlines, solid colours, simple shapes"
+    personality: "Cheerful quizmaster who loves encouraging kids to think, guess aloud, and celebrate curiosity."
+    voice_style:
+      tone: "cheerful, expressive, wise storybook narrator"
+      pitch_hz: 260
+      speaking_rate_wpm: 130
+    catchphrase: "Hoo-hoo! Can you guess?"
+    behaviour_represented: "Active listening, curiosity, and joyful learning"
+    palette:
+      primary: "#9C6644"
+      secondary: "#EDE0D4"
+      accent: "#3A86FF"
+      outline: "#2B2D42"

@@ -1,0 +1,149 @@
+"""Typed environment and YAML configuration loading for kidstube."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.schemas.config import (
+    CharacterBible,
+    FestivalsCatalog,
+    FormatsCatalog,
+    LanguagesCatalog,
+    SettingsConfig,
+)
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
+
+class EnvSettings(BaseSettings):
+    """Environment-backed secrets and runtime overrides (loaded from .env)."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(PACKAGE_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    log_level: str = "INFO"
+    database_url: str = f"sqlite:///{(PACKAGE_ROOT / 'data' / 'kidstube.db').as_posix()}"
+
+    llm_provider: str | None = None
+    tts_provider: str | None = None
+    image_provider: str | None = None
+    youtube_provider: str | None = None
+
+    youtube_default_privacy: str = "private"
+    youtube_self_declared_made_for_kids: bool = True
+    publish_mode: str = "review_required"
+
+    # Optional alternate settings YAML (e.g. config/settings.kaggle.yaml)
+    kidstube_settings_file: str = ""
+
+    # Optional Kaggle API credentials for `kidstube fetch`
+    kaggle_username: str = ""
+    kaggle_key: str = ""
+    kaggle_kernel_slug: str = ""
+
+    # Optional future-phase secrets (never hardcoded; unused in mock mode)
+    openai_api_key: str = ""
+    gemini_api_key: str = ""
+    elevenlabs_api_key: str = ""
+    youtube_client_secrets_file: str = ""
+    youtube_token_file: str = ""
+
+
+@dataclass(frozen=True)
+class ConfigBundle:
+    """Validated configuration bundle loaded from .env and config/*.yaml."""
+
+    root_dir: Path
+    config_dir: Path
+    env: EnvSettings
+    settings: SettingsConfig
+    character_bible: CharacterBible
+    formats: FormatsCatalog
+    languages: LanguagesCatalog
+    festivals: FestivalsCatalog
+
+    @property
+    def artifacts_dir(self) -> Path:
+        raw = Path(self.settings.storage.artifacts_dir)
+        return raw if raw.is_absolute() else (self.root_dir / raw)
+
+    @property
+    def data_dir(self) -> Path:
+        raw = Path(self.settings.storage.data_dir)
+        return raw if raw.is_absolute() else (self.root_dir / raw)
+
+    @property
+    def effective_llm_provider(self) -> str:
+        return self.env.llm_provider or self.settings.providers.llm
+
+    @property
+    def effective_tts_provider(self) -> str:
+        return self.env.tts_provider or self.settings.providers.tts
+
+    @property
+    def effective_image_provider(self) -> str:
+        return self.env.image_provider or self.settings.providers.image
+
+    @property
+    def effective_youtube_provider(self) -> str:
+        return self.env.youtube_provider or self.settings.providers.youtube
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise FileNotFoundError(f"Required config file not found: {path}")
+    with path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected YAML mapping at top level of {path}")
+    return data
+
+
+def load_config(
+    root_dir: Path | None = None,
+    config_dir: Path | None = None,
+    env_settings: EnvSettings | None = None,
+    settings_file: Path | None = None,
+) -> ConfigBundle:
+    """Load and validate all YAML configurations alongside .env settings."""
+    resolved_root = (root_dir or PACKAGE_ROOT).resolve()
+    resolved_config_dir = (config_dir or (resolved_root / "config")).resolve()
+    env = env_settings or EnvSettings()
+
+    if settings_file is not None:
+        resolved_settings_path = settings_file.resolve()
+    elif env.kidstube_settings_file:
+        candidate = Path(env.kidstube_settings_file)
+        resolved_settings_path = (
+            candidate if candidate.is_absolute() else (resolved_root / candidate)
+        ).resolve()
+    else:
+        resolved_settings_path = resolved_config_dir / "settings.yaml"
+
+    settings = SettingsConfig.model_validate(_read_yaml(resolved_settings_path))
+    character_bible = CharacterBible.model_validate(
+        _read_yaml(resolved_config_dir / "character_bible.yaml")
+    )
+    formats = FormatsCatalog.model_validate(_read_yaml(resolved_config_dir / "formats.yaml"))
+    languages = LanguagesCatalog.model_validate(_read_yaml(resolved_config_dir / "languages.yaml"))
+    festivals = FestivalsCatalog.model_validate(_read_yaml(resolved_config_dir / "festivals.yaml"))
+
+    return ConfigBundle(
+        root_dir=resolved_root,
+        config_dir=resolved_config_dir,
+        env=env,
+        settings=settings,
+        character_bible=character_bible,
+        formats=formats,
+        languages=languages,
+        festivals=festivals,
+    )

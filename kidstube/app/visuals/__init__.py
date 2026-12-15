@@ -1,0 +1,1 @@
+"""Scene visual generation orchestration."""

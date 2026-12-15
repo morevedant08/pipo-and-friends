@@ -1,0 +1,243 @@
+"""Pydantic schemas for YAML configuration and character bible validation."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class ArtStyleConfig(BaseModel):
+    """Global visual style applied to all generated character/scene prompts."""
+
+    name: str
+    prompt_suffix: str
+    negative_prompt: str
+
+
+class VoiceStyleConfig(BaseModel):
+    """Voice profile metadata for TTS and mock audio synthesis."""
+
+    tone: str
+    pitch_hz: int = Field(ge=80, le=800)
+    speaking_rate_wpm: int = Field(ge=80, le=220)
+
+
+class CharacterPalette(BaseModel):
+    """Hex color palette for visually consistent flat 2D rendering."""
+
+    primary: str
+    secondary: str
+    accent: str
+    outline: str
+
+
+class CharacterProfile(BaseModel):
+    """Single character entry in the Pipo & Friends character bible."""
+
+    id: str
+    name: str
+    role: str
+    is_optional: bool = False
+    appearance: str
+    fixed_image_prompt: str
+    personality: str
+    voice_style: VoiceStyleConfig
+    catchphrase: str
+    behaviour_represented: str
+    palette: CharacterPalette
+
+
+class CharacterBible(BaseModel):
+    """Complete cast definition with strict max-cast and originality rules."""
+
+    channel_name: str
+    max_characters: int = Field(default=6, le=6)
+    art_style: ArtStyleConfig
+    rules: list[str]
+    characters: list[CharacterProfile]
+
+    @field_validator("characters")
+    @classmethod
+    def validate_cast_limit(cls, chars: list[CharacterProfile]) -> list[CharacterProfile]:
+        if not chars:
+            raise ValueError("Character bible must define at least one character.")
+        if len(chars) > 6:
+            raise ValueError("Character bible cast cannot exceed 6 characters.")
+        return chars
+
+    def get_character(self, character_id: str) -> CharacterProfile:
+        for char in self.characters:
+            if char.id == character_id:
+                return char
+        raise KeyError(f"Unknown character id '{character_id}' in character bible.")
+
+    def character_ids(self) -> set[str]:
+        return {char.id for char in self.characters}
+
+
+class FormatConfig(BaseModel):
+    """Single content format rotation entry."""
+
+    id: str
+    name: str
+    description: str
+    target_duration_sec: tuple[int, int]
+    word_count_range: tuple[int, int]
+    rotation_weight: float = Field(gt=0)
+    preferred_characters: list[str]
+    structure: list[str]
+
+
+class FormatsCatalog(BaseModel):
+    """Collection of supported Shorts formats."""
+
+    formats: list[FormatConfig]
+
+    def get_format(self, format_id: str) -> FormatConfig:
+        for fmt in self.formats:
+            if fmt.id == format_id:
+                return fmt
+        raise KeyError(f"Unknown format id '{format_id}' in formats.yaml.")
+
+
+class LanguageConfig(BaseModel):
+    """Language configuration for script generation and TTS."""
+
+    name: str
+    enabled: bool
+    phase: int
+    target_countries: list[str]
+    words_per_minute: int = Field(ge=80, le=220)
+    caption_font_hint: str
+
+
+class LanguagesCatalog(BaseModel):
+    """Supported channel languages."""
+
+    default_language: str
+    languages: dict[str, LanguageConfig]
+
+
+class FestivalConfig(BaseModel):
+    """Seasonal or regional festival topic calendar entry."""
+
+    id: str
+    name: str
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    lead_days: int = Field(ge=0, le=60)
+    countries: list[str]
+    theme_prompt: str
+    suggested_format: str
+
+
+class FestivalsCatalog(BaseModel):
+    """Festival calendar list."""
+
+    festivals: list[FestivalConfig]
+
+
+class ChannelSettings(BaseModel):
+    name: str
+    codename: str
+    default_language: str = "en"
+
+
+class AudienceSettings(BaseModel):
+    target_age_min: int = Field(default=4, ge=2, le=12)
+    target_age_max: int = Field(default=7, ge=3, le=14)
+    reading_level: str = "ages_4_7_simple"
+    max_words_per_sentence: int = Field(default=10, ge=4, le=25)
+    min_spoken_words: int = Field(default=75, ge=30, le=200)
+    max_spoken_words: int = Field(default=150, ge=60, le=250)
+
+
+class ProviderSelection(BaseModel):
+    llm: str = "mock"
+    tts: str = "mock"
+    image: str = "mock"
+    youtube: str = "mock"
+
+
+class KaggleSettings(BaseModel):
+    """Remote Kaggle compute and local fetch paths."""
+
+    kernel_slug: str = ""
+    remote_output_dir: str = "/kaggle/working/kidstube_batch"
+    local_fetch_dir: str = "data/fetched_batches"
+    llm_model_id: str = "Qwen/Qwen2.5-7B-Instruct"
+    llm_load_in_4bit: bool = True
+    tts_model_id: str = "hexgrad/Kokoro-82M"
+    image_model_id: str = "black-forest-labs/FLUX.2-klein-4B"
+
+
+class TopicSeedConfig(BaseModel):
+    id: str
+    title: str
+    theme: str
+    format: str
+    category: str = "evergreen"
+
+
+class TopicsSettings(BaseModel):
+    mix_weights: dict[str, float]
+    evergreen_seeds: list[TopicSeedConfig]
+
+
+class RenderSettings(BaseModel):
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    min_duration_sec: int = 30
+    max_duration_sec: int = 60
+    title_card_sec: float = 2.0
+    outro_card_sec: float = 2.0
+    caption_max_words_per_chunk: int = 4
+    bgm_volume_db: float = -18.0
+    video_codec: str = "libx264"
+    audio_codec: str = "aac"
+    crf: int = 21
+
+
+class SafetySettings(BaseModel):
+    max_script_retries: int = 3
+    block_copyrighted_terms: bool = True
+    require_human_review_on_flag: bool = True
+
+
+class PublishSettings(BaseModel):
+    default_privacy_status: str = "private"
+    self_declared_made_for_kids: bool = True
+    publish_mode: str = "review_required"
+
+    @field_validator("default_privacy_status")
+    @classmethod
+    def ensure_private_default(cls, value: str) -> str:
+        if value != "private":
+            raise ValueError("Default upload privacy status must be 'private' for safety.")
+        return value
+
+    @field_validator("self_declared_made_for_kids")
+    @classmethod
+    def ensure_made_for_kids(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("self_declared_made_for_kids must be True.")
+        return value
+
+
+class StorageSettings(BaseModel):
+    artifacts_dir: str = "artifacts"
+    data_dir: str = "data"
+
+
+class SettingsConfig(BaseModel):
+    """Top-level settings.yaml schema."""
+
+    channel: ChannelSettings
+    audience: AudienceSettings
+    providers: ProviderSelection
+    kaggle: KaggleSettings = Field(default_factory=KaggleSettings)
+    topics: TopicsSettings
+    render: RenderSettings
+    safety: SafetySettings
+    publish: PublishSettings
+    storage: StorageSettings

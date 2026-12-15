@@ -1,0 +1,207 @@
+"""Environment-agnostic, resumable batch runner writing MP4 + metadata JSON per video."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from app.core.config import ConfigBundle
+from app.core.logging import get_logger
+from app.db.models import Video
+from app.pipeline.runner import execute_single_video_job
+from app.providers.factory import ProviderRegistry, build_providers
+from app.schemas.pipeline import (
+    BatchCheckpoint,
+    BatchCheckpointItem,
+    BatchRunSummary,
+    BatchVideoMetadata,
+)
+
+logger = get_logger(__name__)
+
+CHECKPOINT_FILENAME = "checkpoint.json"
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def _load_or_init_checkpoint(checkpoint_path: Path, n: int) -> BatchCheckpoint:
+    if checkpoint_path.exists():
+        loaded = BatchCheckpoint.model_validate_json(checkpoint_path.read_text(encoding="utf-8"))
+        if loaded.target_n < n:
+            loaded.target_n = n
+        return loaded
+    return BatchCheckpoint(
+        batch_id=datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6],
+        target_n=n,
+        completed_indices=[],
+        items=[],
+        failed_indices={},
+        updated_at=datetime.now(UTC).isoformat(),
+    )
+
+
+def _is_item_valid_on_disk(item: BatchCheckpointItem) -> bool:
+    return Path(item.video_path).exists() and Path(item.metadata_path).exists()
+
+
+def run_batch_pipeline(
+    config: ConfigBundle,
+    session: Session,
+    n: int,
+    out_dir: Path,
+    format_override: str | None = None,
+    keep_work_dirs: bool = False,
+    providers: ProviderRegistry | None = None,
+) -> BatchRunSummary:
+    """Render N Shorts into `out_dir`, checkpointing after every completed video."""
+    if n < 1:
+        raise ValueError("Batch size --n must be >= 1.")
+
+    resolved_out = out_dir.expanduser().resolve()
+    resolved_out.mkdir(parents=True, exist_ok=True)
+    work_root = resolved_out / "_work"
+    checkpoint_path = resolved_out / CHECKPOINT_FILENAME
+
+    active_providers = providers or build_providers(config)
+    checkpoint = _load_or_init_checkpoint(checkpoint_path, n)
+
+    existing_by_idx: dict[int, BatchCheckpointItem] = {
+        item.batch_index: item for item in checkpoint.items if _is_item_valid_on_disk(item)
+    }
+    seeds = config.settings.topics.evergreen_seeds
+    formats = config.formats.formats
+
+    newly_rendered = 0
+    resumed_skipped = 0
+
+    for idx in range(n):
+        if idx in existing_by_idx:
+            resumed_skipped += 1
+            logger.info(
+                "Skipping completed batch index %d/%d (%s)",
+                idx + 1,
+                n,
+                existing_by_idx[idx].video_path,
+            )
+            continue
+
+        seed = seeds[idx % len(seeds)] if seeds else None
+        seed_id = seed.id if seed else None
+        # Rotate through remaining formats once we cycle past seed count
+        chosen_format = format_override
+        if chosen_format is None and idx >= len(seeds) and formats:
+            chosen_format = formats[idx % len(formats)].id
+
+        logger.info("Rendering batch item %d/%d (seed=%s)...", idx + 1, n, seed_id)
+        try:
+            execution = execute_single_video_job(
+                config=config,
+                session=session,
+                topic_seed_id=seed_id,
+                format_override=chosen_format,
+                work_root_dir=work_root,
+                providers=active_providers,
+            )
+        except Exception as exc:
+            checkpoint.failed_indices[str(idx)] = str(exc)
+            checkpoint.updated_at = datetime.now(UTC).isoformat()
+            _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
+            raise
+
+        stem = f"video_{idx + 1:03d}_{execution.summary.run_id}"
+        final_mp4 = resolved_out / f"{stem}.mp4"
+        final_thumb = resolved_out / f"{stem}_thumb.png"
+        final_meta = resolved_out / f"{stem}.json"
+
+        shutil.copy2(execution.render.video_path, final_mp4)
+        shutil.copy2(execution.render.thumbnail_path, final_thumb)
+
+        # Update DB video row paths to point to the final exported MP4 & thumbnail
+        video_row = session.get(Video, execution.summary.video_id)
+        if video_row is not None:
+            video_row.video_path = str(final_mp4)
+            video_row.thumbnail_path = str(final_thumb)
+            session.commit()
+
+        meta = BatchVideoMetadata(
+            batch_index=idx,
+            run_id=execution.summary.run_id,
+            topic_key=execution.topic.topic_key,
+            topic_seed_id=seed_id,
+            title=execution.script.title,
+            description=execution.script.description,
+            hashtags=execution.script.hashtags,
+            format_id=execution.script.format_id,
+            category=execution.topic.category,
+            language=execution.script.language,
+            hook=execution.script.hook,
+            hook_type=execution.script.hook_type,
+            lesson_or_fact=execution.script.lesson_or_fact,
+            spoken_word_count=execution.script.spoken_word_count,
+            duration_sec=execution.render.duration_sec,
+            width=execution.render.width,
+            height=execution.render.height,
+            fps=execution.render.fps,
+            characters_used=execution.script.characters_used,
+            scenes=execution.script.scenes,
+            video_filename=final_mp4.name,
+            thumbnail_filename=final_thumb.name,
+            providers={
+                "llm": execution.providers.llm.provider_name,
+                "tts": execution.providers.tts.provider_name,
+                "image": execution.providers.image.provider_name,
+                "youtube": execution.providers.youtube.provider_name,
+            },
+            privacy_status="private",
+            self_declared_made_for_kids=True,
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        _atomic_write_text(final_meta, meta.model_dump_json(indent=2))
+
+        if not keep_work_dirs and execution.work_dir.exists():
+            shutil.rmtree(execution.work_dir, ignore_errors=True)
+
+        item = BatchCheckpointItem(
+            batch_index=idx,
+            run_id=execution.summary.run_id,
+            topic_seed_id=seed_id,
+            format_id=execution.script.format_id,
+            title=execution.script.title,
+            video_path=str(final_mp4),
+            thumbnail_path=str(final_thumb),
+            metadata_path=str(final_meta),
+        )
+        existing_by_idx[idx] = item
+        checkpoint.failed_indices.pop(str(idx), None)
+        checkpoint.items = [existing_by_idx[k] for k in sorted(existing_by_idx)]
+        checkpoint.completed_indices = sorted(existing_by_idx)
+        checkpoint.updated_at = datetime.now(UTC).isoformat()
+        _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
+
+        newly_rendered += 1
+        logger.info("Checkpointed batch index %d/%d -> %s", idx + 1, n, final_mp4)
+
+    if not keep_work_dirs and work_root.exists() and not any(work_root.iterdir()):
+        work_root.rmdir()
+
+    final_items = [existing_by_idx[k] for k in sorted(existing_by_idx) if k < n]
+    return BatchRunSummary(
+        batch_id=checkpoint.batch_id,
+        out_dir=str(resolved_out),
+        checkpoint_path=str(checkpoint_path),
+        requested_n=n,
+        newly_rendered=newly_rendered,
+        resumed_skipped=resumed_skipped,
+        total_completed=len(final_items),
+        items=final_items,
+    )
