@@ -271,10 +271,11 @@ def test_soft_hook_diversity_rule_configurable_and_bounded(test_config: ConfigBu
     assert exc_info.value.reason_category == "hook_diversity"
 
 
+@pytest.mark.slow
 def test_skipped_topic_persisted_on_topic_and_checkpoint_without_rendering(
-    test_config: ConfigBundle, db_session: Session, tmp_path: Path
+    tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
-    good = _good_draft(test_config, format_id="moral_mini_story", variant=0)
+    good = _good_draft(tiny_test_config, format_id="moral_mini_story", variant=0)
     scary_draft = good.model_copy(
         update={
             "scenes": [
@@ -307,9 +308,9 @@ def test_skipped_topic_persisted_on_topic_and_checkpoint_without_rendering(
             # Seed 0 ("sharing_blocks") fails safety every attempt; seed 1 succeeds
             if topic.metadata.get("seed_id") == "sharing_blocks":
                 return scary_draft, "prompt_scary"
-            return _good_draft(test_config, format_id=format_cfg.id, variant=0), "prompt_ok"
+            return _good_draft(tiny_test_config, format_id=format_cfg.id, variant=0), "prompt_ok"
 
-    base_providers = build_providers(test_config)
+    base_providers = build_providers(tiny_test_config)
     custom_providers = ProviderRegistry(
         llm=_ConditionalLLM(),
         tts=base_providers.tts,
@@ -320,7 +321,7 @@ def test_skipped_topic_persisted_on_topic_and_checkpoint_without_rendering(
     # Single job: skips topic after 3 attempts and creates zero Video rows
     with pytest.raises(TopicSkippedError) as skip_exc:
         execute_single_video_job(
-            config=test_config,
+            config=tiny_test_config,
             session=db_session,
             topic_seed_id="sharing_blocks",
             providers=custom_providers,
@@ -338,7 +339,7 @@ def test_skipped_topic_persisted_on_topic_and_checkpoint_without_rendering(
     # Batch run: index 0 skipped (reason recorded), index 1 completes!
     batch_out = tmp_path / "batch_skip"
     summary = run_batch_pipeline(
-        config=test_config,
+        config=tiny_test_config,
         session=db_session,
         n=2,
         out_dir=batch_out,
@@ -353,11 +354,12 @@ def test_skipped_topic_persisted_on_topic_and_checkpoint_without_rendering(
     assert "skipped_indices" in ckpt_text
 
 
+@pytest.mark.slow
 def test_fun_fact_uncertain_claim_flagged_in_safety_results_and_review_queue(
-    test_config: ConfigBundle, db_session: Session
+    tiny_test_config: ConfigBundle, db_session: Session
 ) -> None:
     execution = execute_single_video_job(
-        config=test_config,
+        config=tiny_test_config,
         session=db_session,
         topic_seed_id="why_stars_twinkle",
     )
@@ -375,15 +377,16 @@ def test_fun_fact_uncertain_claim_flagged_in_safety_results_and_review_queue(
     assert len(queue_items[0]["safety_reasons"]) >= 1
 
 
+@pytest.mark.slow
 def test_llm_judge_fail_blocks_script_and_frame_safety_blocks_render(
-    test_config: ConfigBundle, db_session: Session, tmp_path: Path
+    tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
-    good = _good_draft(test_config, format_id="moral_mini_story", variant=0)
+    good = _good_draft(tiny_test_config, format_id="moral_mini_story", variant=0)
     failing_judge = SafetyJudgeVerdict(
         verdict="fail", reasons=["Imitable unsafe jumping stunt implied."]
     )
     llm_fail = _ScriptedFakeLLM([lambda *_a: good], judge_verdict=failing_judge)
-    safety_res = check_script_safety(good, test_config, llm_provider=llm_fail)
+    safety_res = check_script_safety(good, tiny_test_config, llm_provider=llm_fail)
     assert safety_res.passed is False
     assert safety_res.flagged_for_review is True
     assert any("safety_llm_judge" in r for r in safety_res.reasons)
@@ -398,12 +401,13 @@ def test_llm_judge_fail_blocks_script_and_frame_safety_blocks_render(
             config: ConfigBundle,
         ):
             # Overwrite title image with solid black image so BasicFrameSafetyChecker fails it
-            Image.new("RGB", (1080, 1920), (0, 0, 0)).save(title_asset.image_path)
+            w, h = config.settings.render.width, config.settings.render.height
+            Image.new("RGB", (w, h), (0, 0, 0)).save(title_asset.image_path)
             return super().check_frames(title_asset, scene_assets, script, config)
 
     with pytest.raises(TopicSkippedError) as frame_exc:
         execute_single_video_job(
-            config=test_config,
+            config=tiny_test_config,
             session=db_session,
             topic_seed_id="sharing_blocks",
             frame_checker=_BlankFrameChecker(),

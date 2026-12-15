@@ -167,6 +167,7 @@ def test_cutout_colour_key_primary_and_pinned_rembg_fallback() -> None:
     assert cutout_fb.getpixel((0, 0))[3] == 0
 
 
+@pytest.mark.slow
 def test_asset_prompt_blocklist_and_two_stage_curation_and_fetch(
     test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
@@ -272,15 +273,32 @@ def test_asset_prompt_blocklist_and_two_stage_curation_and_fetch(
             assert im.size == (1080, 1920)
         assert "bg=garden" in asset.prompt_used
 
-    # 4. End-to-end FFmpeg render check with composed scenes + captions
+    # 4. End-to-end FFmpeg render check with composed scenes + captions (tiny 270x480 / 2.5s)
     from app.providers.mock_tts import MockTTSProvider
 
     voice = MockTTSProvider().synthesize_script(draft, test_config.character_bible, tmp_path / "v")
+    tiny_cfg = replace(
+        test_config,
+        settings=test_config.settings.model_copy(
+            update={
+                "render": test_config.settings.render.model_copy(
+                    update={
+                        "width": 270,
+                        "height": 480,
+                        "fps": 10,
+                        "preset": "ultrafast",
+                        "ffmpeg_threads": 2,
+                        "test_max_duration_sec": 2.5,
+                    }
+                )
+            }
+        ),
+    )
     render_res, overlays = render_short_video(
         title_asset=title_asset,
         scene_assets=scene_assets,
         voice=voice,
-        config=test_config,
+        config=tiny_cfg,
         output_dir=tmp_path / "composed_run",
     )
     assert Path(render_res.video_path).exists()

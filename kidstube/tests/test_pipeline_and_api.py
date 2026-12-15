@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from app.pipeline.runner import run_mock_pipeline
 from app.render.ffmpeg_renderer import probe_video_metadata
 
 
+@pytest.mark.slow
 def test_end_to_end_mock_pipeline_renders_valid_9_16_mp4(
     test_config: ConfigBundle, db_session: Session
 ) -> None:
@@ -59,8 +61,9 @@ def test_end_to_end_mock_pipeline_renders_valid_9_16_mp4(
     assert db_session.scalars(select(Upload)).all() == []
 
 
-def test_fastapi_routes_and_mock_run_endpoint(test_config: ConfigBundle) -> None:
-    app = create_app(config=test_config)
+@pytest.mark.slow
+def test_fastapi_routes_and_mock_run_endpoint(tiny_test_config: ConfigBundle) -> None:
+    app = create_app(config=tiny_test_config)
     with TestClient(app) as client:
         health_resp = client.get("/health")
         assert health_resp.status_code == 200
@@ -82,28 +85,29 @@ def test_fastapi_routes_and_mock_run_endpoint(test_config: ConfigBundle) -> None
         assert run_resp.status_code == 200
         run_data = run_resp.json()
         assert Path(run_data["video_path"]).exists()
-        assert 30.0 <= run_data["duration_sec"] <= 60.0
+        assert 0.5 < run_data["duration_sec"] <= 3.5
 
         videos_resp = client.get("/videos")
         assert videos_resp.status_code == 200
         assert len(videos_resp.json()) == 1
 
 
+@pytest.mark.slow
 def test_render_handles_spaces_and_apostrophes_in_output_path(
-    test_config: ConfigBundle, db_session: Session, tmp_path: Path
+    tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
     special_artifacts = tmp_path / "Pipo and Friend's Dir" / "artifacts"
-    updated_storage = test_config.settings.storage.model_copy(
+    updated_storage = tiny_test_config.settings.storage.model_copy(
         update={"artifacts_dir": str(special_artifacts)}
     )
-    updated_settings = test_config.settings.model_copy(update={"storage": updated_storage})
+    updated_settings = tiny_test_config.settings.model_copy(update={"storage": updated_storage})
     from dataclasses import replace
 
-    special_cfg = replace(test_config, settings=updated_settings)
+    special_cfg = replace(tiny_test_config, settings=updated_settings)
     summary = run_mock_pipeline(
         config=special_cfg,
         session=db_session,
         topic_seed_id="hoot_animal_quiz",
     )
     assert Path(summary.video_path).exists()
-    assert Path(summary.video_path).stat().st_size > 10_000
+    assert Path(summary.video_path).stat().st_size > 2_000

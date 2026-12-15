@@ -5,6 +5,7 @@ from __future__ import annotations
 import wave
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from app.core.config import ConfigBundle
@@ -71,6 +72,7 @@ def test_mock_tts_synthesizes_wav_and_word_timings(
         assert curr.start_sec >= prev.start_sec
 
 
+@pytest.mark.slow
 def test_mock_image_renders_9_16_png_for_every_character(
     test_config: ConfigBundle, tmp_path: Path
 ) -> None:

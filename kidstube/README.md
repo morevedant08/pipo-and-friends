@@ -131,10 +131,21 @@ python -m app.cli publish --video-id 1
 
 ---
 
-## Testing & Code Quality
+## Testing
+
+Fast unit/pipeline tests skip slow FFmpeg video renders and full-size `1080x1920` image generation by default so local Mac runs stay cool and fast while working. Run slow tests only before committing a phase:
 
 ```bash
+# Fast tests (default while developing; skips @pytest.mark.slow)
 pytest -v
+
+# Slow FFmpeg & full-resolution image tests (run before committing a phase)
+pytest -m slow -v
+
+# Full suite (fast + slow)
+pytest --run-slow -v
+
+# Lint and type-check
 ruff check app tests kaggle
 mypy app
 ```

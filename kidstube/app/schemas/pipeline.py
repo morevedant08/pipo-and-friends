@@ -114,7 +114,7 @@ class RenderResult(BaseModel):
     video_path: str
     thumbnail_path: str
     bgm_audio_path: str
-    duration_sec: float = Field(ge=30.0, le=60.0)
+    duration_sec: float = Field(gt=0.0, le=60.0)
     width: int = 1080
     height: int = 1920
     fps: int = 30

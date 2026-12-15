@@ -94,11 +94,12 @@ def test_settings_kaggle_yaml_selects_real_providers() -> None:
         build_providers(yt_real_cfg)
 
 
+@pytest.mark.slow
 def test_resumable_batch_writes_mp4_metadata_and_resumes(
-    test_config: ConfigBundle, db_session: Session, tmp_path: Path
+    tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
     out_dir = tmp_path / "batch_out"
-    first = run_batch_pipeline(config=test_config, session=db_session, n=2, out_dir=out_dir)
+    first = run_batch_pipeline(config=tiny_test_config, session=db_session, n=2, out_dir=out_dir)
     assert first.requested_n == 2
     assert first.newly_rendered == 2
     assert first.resumed_skipped == 0
@@ -117,30 +118,31 @@ def test_resumable_batch_writes_mp4_metadata_and_resumes(
         )
         assert meta.privacy_status == "private"
         assert meta.self_declared_made_for_kids is True
-        assert meta.width == 1080 and meta.height == 1920
+        assert meta.width == 270 and meta.height == 480
         assert "render_sec" in meta.stage_timings
 
     # Immediate re-run resumes cleanly and skips both completed items
-    second = run_batch_pipeline(config=test_config, session=db_session, n=2, out_dir=out_dir)
+    second = run_batch_pipeline(config=tiny_test_config, session=db_session, n=2, out_dir=out_dir)
     assert second.newly_rendered == 0
     assert second.resumed_skipped == 2
     assert second.total_completed == 2
 
     # Simulate partial loss of item 1 and confirm targeted resume of only index 1
     Path(second.items[1].video_path).unlink()
-    third = run_batch_pipeline(config=test_config, session=db_session, n=2, out_dir=out_dir)
+    third = run_batch_pipeline(config=tiny_test_config, session=db_session, n=2, out_dir=out_dir)
     assert third.resumed_skipped == 1
     assert third.newly_rendered == 1
     assert third.total_completed == 2
 
 
+@pytest.mark.slow
 def test_fetch_review_ui_and_publish_guardrails(
-    test_config: ConfigBundle, db_session: Session, tmp_path: Path
+    tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
     # Produce a 2-video batch in a separate source folder (simulating Kaggle outputs)
     kaggle_out = tmp_path / "kaggle_working"
     batch_res = run_batch_pipeline(
-        config=test_config, session=db_session, n=2, out_dir=kaggle_out
+        config=tiny_test_config, session=db_session, n=2, out_dir=kaggle_out
     )
     assert len(batch_res.items) == 2
 

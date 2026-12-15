@@ -63,6 +63,8 @@ def _render_animated_scene_clip(
     width: int,
     height: int,
     fps: int,
+    preset: str = "veryfast",
+    ffmpeg_threads: int = 0,
 ) -> None:
     """Animate a still 9:16 image using FFmpeg pan/zoom/bounce into a silent MP4 segment."""
     frames = max(int(round(duration_sec * fps)), 1)
@@ -87,10 +89,11 @@ def _render_animated_scene_clip(
             "-vf",
             vf,
             "-an",
+            *(["-threads", str(ffmpeg_threads)] if ffmpeg_threads > 0 else []),
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            preset,
             "-crf",
             "18",
             str(out_clip),
@@ -114,10 +117,11 @@ def _render_animated_scene_clip(
             "-vf",
             vf,
             "-an",
+            *(["-threads", str(ffmpeg_threads)] if ffmpeg_threads > 0 else []),
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            preset,
             "-crf",
             "18",
             str(out_clip),
@@ -141,10 +145,11 @@ def _render_animated_scene_clip(
             "-vf",
             vf,
             "-an",
+            *(["-threads", str(ffmpeg_threads)] if ffmpeg_threads > 0 else []),
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            preset,
             "-crf",
             "18",
             str(out_clip),
@@ -168,10 +173,11 @@ def _render_animated_scene_clip(
             "-t",
             dur_str,
             "-an",
+            *(["-threads", str(ffmpeg_threads)] if ffmpeg_threads > 0 else []),
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            preset,
             "-crf",
             "18",
             str(out_clip),
@@ -187,6 +193,8 @@ def _apply_caption_overlays(
     output_video: Path,
     work_dir: Path,
     batch_size: int = 15,
+    preset: str = "veryfast",
+    ffmpeg_threads: int = 0,
 ) -> str:
     """Burn timed PNG caption overlays onto video in manageable FFmpeg filter batches."""
     if not overlays:
@@ -225,10 +233,11 @@ def _apply_caption_overlays(
                 "-map",
                 in_label,
                 "-an",
+                *(["-threads", str(ffmpeg_threads)] if ffmpeg_threads > 0 else []),
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                preset,
                 "-crf",
                 "18",
                 "-pix_fmt",
@@ -264,9 +273,24 @@ def render_short_video(
 
     # Build clip sequence aligned with voice scene_timings
     clip_paths: list[Path] = []
+    rendered_video_sec = 0.0
+    test_limit = render_cfg.test_max_duration_sec
+    max_seg_cap = (
+        max(test_limit / min(max(len(voice.scene_timings), 1), 3), 0.5)
+        if test_limit is not None
+        else None
+    )
     for idx, timing in enumerate(voice.scene_timings):
+        raw_seg_dur = max(timing.end_sec - timing.start_sec, 0.5)
+        if test_limit is not None and max_seg_cap is not None:
+            remaining = test_limit - rendered_video_sec
+            if remaining < 0.5 and clip_paths:
+                break
+            seg_dur = round(min(raw_seg_dur, max_seg_cap, max(remaining, 0.5)), 3)
+        else:
+            seg_dur = raw_seg_dur
+
         asset = asset_map.get(timing.scene_number, title_asset)
-        seg_dur = max(timing.end_sec - timing.start_sec, 0.5)
         clip_path = work_dir / f"clip_{idx:02d}_scene_{timing.scene_number:02d}.mp4"
         _render_animated_scene_clip(
             ffmpeg_bin=ffmpeg_bin,
@@ -277,12 +301,20 @@ def render_short_video(
             width=render_cfg.width,
             height=render_cfg.height,
             fps=render_cfg.fps,
+            preset=render_cfg.preset,
+            ffmpeg_threads=render_cfg.ffmpeg_threads,
         )
         clip_paths.append(clip_path)
+        rendered_video_sec += seg_dur
 
     # Append a short cheerful outro card if within max_duration_sec
-    remaining_budget = float(render_cfg.max_duration_sec) - voice.duration_sec
-    outro_dur = min(render_cfg.outro_card_sec, max(0.0, remaining_budget))
+    if test_limit is not None:
+        outro_dur = 0.0
+        effective_video_sec = rendered_video_sec
+    else:
+        remaining_budget = float(render_cfg.max_duration_sec) - voice.duration_sec
+        outro_dur = min(render_cfg.outro_card_sec, max(0.0, remaining_budget))
+        effective_video_sec = voice.duration_sec + outro_dur
     if outro_dur >= 0.8:
         outro_clip = work_dir / "clip_99_outro.mp4"
         _render_animated_scene_clip(
@@ -300,7 +332,7 @@ def render_short_video(
         outro_dur = 0.0
 
     total_duration = round(
-        min(float(render_cfg.max_duration_sec), voice.duration_sec + outro_dur),
+        min(float(render_cfg.max_duration_sec), effective_video_sec),
         3,
     )
 
@@ -336,13 +368,31 @@ def render_short_video(
         height=render_cfg.height,
         max_words_per_chunk=render_cfg.caption_max_words_per_chunk,
     )
+    active_overlays = (
+        [
+            CaptionOverlay(
+                text=ov.text,
+                speaker_name=ov.speaker_name,
+                accent_color=ov.accent_color,
+                start_sec=ov.start_sec,
+                end_sec=round(min(ov.end_sec, total_duration), 3),
+                image_path=ov.image_path,
+            )
+            for ov in overlays
+            if ov.start_sec < total_duration
+        ]
+        if test_limit is not None
+        else overlays
+    )
     captioned_mp4 = work_dir / "captioned_silent.mp4"
     _apply_caption_overlays(
         ffmpeg_bin=ffmpeg_bin,
         input_video=base_silent_mp4,
-        overlays=overlays,
+        overlays=active_overlays,
         output_video=captioned_mp4,
         work_dir=work_dir,
+        preset=render_cfg.preset,
+        ffmpeg_threads=render_cfg.ffmpeg_threads,
     )
 
     # Generate royalty-free procedural BGM & mix with narration
@@ -376,8 +426,12 @@ def render_short_video(
         "[aout]",
         "-t",
         dur_str,
+        *(["-t", f"{total_duration:.3f}"] if test_limit is not None else []),
+        *(["-threads", str(render_cfg.ffmpeg_threads)] if render_cfg.ffmpeg_threads > 0 else []),
         "-c:v",
         render_cfg.video_codec,
+        "-preset",
+        render_cfg.preset,
         "-pix_fmt",
         "yuv420p",
         "-crf",

@@ -200,6 +200,9 @@ class RenderSettings(BaseModel):
     video_codec: str = "libx264"
     audio_codec: str = "aac"
     crf: int = 21
+    preset: str = "veryfast"
+    ffmpeg_threads: int = 0
+    test_max_duration_sec: float | None = None
 
 
 class SafetySettings(BaseModel):

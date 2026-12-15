@@ -52,7 +52,10 @@ include = ["app*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-q"
+addopts = "-q -m 'not slow'"
+markers = [
+    "slow: tests that render real FFmpeg videos or generate full-size 1080x1920 images",
+]
 
 [tool.ruff]
 line-length = 100
