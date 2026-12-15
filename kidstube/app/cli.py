@@ -17,6 +17,7 @@ from app.pipeline.runner import run_mock_pipeline
 from app.publish.kaggle_fetch import fetch_kaggle_batch
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
+from app.scripts.eval import format_eval_report, run_script_evaluation
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -110,6 +111,29 @@ def _build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Start the FastAPI server")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+
+    eval_cmd = sub.add_parser(
+        "eval-scripts",
+        help="Evaluate N scripts across validation, safety, retries, and variety stats",
+    )
+    eval_cmd.add_argument("--n", type=int, default=20, help="Number of scripts to evaluate")
+    eval_cmd.add_argument(
+        "--format",
+        dest="format_override",
+        default=None,
+        help="Optional format ID override from config/formats.yaml",
+    )
+    eval_cmd.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit full JSON evaluation report",
+    )
+    eval_cmd.add_argument(
+        "--out",
+        default=None,
+        help="Optional path to write the JSON evaluation report",
+    )
     return parser
 
 
@@ -219,6 +243,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
+        return 0
+
+    if args.command == "eval-scripts":
+        report = run_script_evaluation(
+            config=config,
+            n=args.n,
+            format_override=args.format_override,
+        )
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        if args.as_json:
+            print(report.model_dump_json(indent=2))
+        else:
+            print(format_eval_report(report))
         return 0
 
     parser.print_help()

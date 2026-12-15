@@ -199,9 +199,28 @@ class RenderSettings(BaseModel):
 
 
 class SafetySettings(BaseModel):
-    max_script_retries: int = 3
+    max_script_retries: int = Field(default=3, ge=1, le=10)
     block_copyrighted_terms: bool = True
     require_human_review_on_flag: bool = True
+    similarity_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    similarity_window: int = Field(default=25, ge=1)
+    hook_diversity_max_count: int = Field(default=3, ge=1)
+    hook_diversity_window: int = Field(default=10, ge=1)
+    enable_llm_safety_judge: bool = True
+
+
+class BlocklistConfig(BaseModel):
+    """Externalized copyrighted IP, brand, safety, PII, and fact-flag rules."""
+
+    copyrighted_ip: list[str] = Field(default_factory=list)
+    brands: list[str] = Field(default_factory=list)
+    violence: list[str] = Field(default_factory=list)
+    fear: list[str] = Field(default_factory=list)
+    insults: list[str] = Field(default_factory=list)
+    adult_themes: list[str] = Field(default_factory=list)
+    unsafe_acts: list[str] = Field(default_factory=list)
+    pii_patterns: list[str] = Field(default_factory=list)
+    uncertain_fact_patterns: list[str] = Field(default_factory=list)
 
 
 class PublishSettings(BaseModel):

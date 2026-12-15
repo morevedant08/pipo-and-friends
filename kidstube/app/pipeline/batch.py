@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.db.models import Video
-from app.pipeline.runner import execute_single_video_job
+from app.pipeline.runner import TopicSkippedError, execute_single_video_job
 from app.providers.factory import ProviderRegistry, build_providers
+from app.safety.checker import FrameSafetyChecker
 from app.schemas.pipeline import (
     BatchCheckpoint,
     BatchCheckpointItem,
@@ -62,6 +63,7 @@ def run_batch_pipeline(
     format_override: str | None = None,
     keep_work_dirs: bool = False,
     providers: ProviderRegistry | None = None,
+    frame_checker: FrameSafetyChecker | None = None,
 ) -> BatchRunSummary:
     """Render N Shorts into `out_dir`, checkpointing after every completed video."""
     if n < 1:
@@ -111,7 +113,24 @@ def run_batch_pipeline(
                 format_override=chosen_format,
                 work_root_dir=work_root,
                 providers=active_providers,
+                frame_checker=frame_checker,
             )
+        except TopicSkippedError as exc:
+            logger.warning(
+                "Skipping batch item %d/%d (%s): %s",
+                idx + 1,
+                n,
+                exc.skip_category,
+                exc.skip_reason,
+            )
+            checkpoint.skipped_indices[str(idx)] = exc.skip_reason
+            checkpoint.failed_indices[str(idx)] = exc.skip_reason
+            checkpoint.skip_counts_by_reason[exc.skip_category] = (
+                checkpoint.skip_counts_by_reason.get(exc.skip_category, 0) + 1
+            )
+            checkpoint.updated_at = datetime.now(UTC).isoformat()
+            _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
+            continue
         except Exception as exc:
             checkpoint.failed_indices[str(idx)] = str(exc)
             checkpoint.updated_at = datetime.now(UTC).isoformat()
@@ -164,6 +183,8 @@ def run_batch_pipeline(
             },
             privacy_status="private",
             self_declared_made_for_kids=True,
+            safety_flagged=execution.safety_flagged,
+            safety_reasons=execution.safety_reasons,
             created_at=datetime.now(UTC).isoformat(),
         )
         _atomic_write_text(final_meta, meta.model_dump_json(indent=2))
@@ -183,6 +204,7 @@ def run_batch_pipeline(
         )
         existing_by_idx[idx] = item
         checkpoint.failed_indices.pop(str(idx), None)
+        checkpoint.skipped_indices.pop(str(idx), None)
         checkpoint.items = [existing_by_idx[k] for k in sorted(existing_by_idx)]
         checkpoint.completed_indices = sorted(existing_by_idx)
         checkpoint.updated_at = datetime.now(UTC).isoformat()
@@ -203,5 +225,7 @@ def run_batch_pipeline(
         newly_rendered=newly_rendered,
         resumed_skipped=resumed_skipped,
         total_completed=len(final_items),
+        skipped_count=len(checkpoint.skipped_indices),
+        skip_counts_by_reason=dict(checkpoint.skip_counts_by_reason),
         items=final_items,
     )

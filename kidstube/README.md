@@ -37,8 +37,11 @@ cd pipo-and-friends/kidstube
 /usr/local/bin/python3.14 -m venv .venv
 source .venv/bin/activate
 
-# Install kidstube and dev tools
+# Install kidstube and dev tools (Mac stays light; heavy ML libs are excluded)
 pip install -e ".[dev]"
+
+# On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, accelerate)
+# pip install -e ".[kaggle]"
 
 # Copy environment template (mock providers require zero API keys)
 cp .env.example .env
@@ -67,7 +70,17 @@ python -m app.cli batch --n 3 --out ./artifacts/batch_local
 python -m app.cli --settings config/settings.kaggle.yaml batch --n 5 --out /kaggle/working/kidstube_batch
 ```
 
-See [kaggle/README.md](kaggle/README.md), [kaggle/run_batch_kaggle.py](kaggle/run_batch_kaggle.py), and [kaggle/pipo_friends_batch.ipynb](kaggle/pipo_friends_batch.ipynb) for the full Kaggle GPU notebook (clones repo, installs deps, downloads 7–14B 4-bit LLM, Kokoro-82M TTS, and FLUX.2 Klein 4B for visual assets, and runs `batch`).
+See [kaggle/README.md](kaggle/README.md), [kaggle/run_batch_kaggle.py](kaggle/run_batch_kaggle.py), and [kaggle/pipo_friends_batch.ipynb](kaggle/pipo_friends_batch.ipynb) for the full Kaggle GPU notebook (clones repo, installs deps including `[kaggle]`, downloads 7–14B 4-bit LLM, Kokoro-82M TTS, and FLUX.2 Klein 4B for visual assets, and runs `batch`). Model licences are documented in [config/licenses.md](config/licenses.md).
+
+### 2b. Script Validation, Safety & Evaluation (`eval-scripts`)
+Phase 2 adds externalized per-format prompts (`config/prompts/`), copyrighted IP/safety blocklists (`config/blocklist.yaml`), `local_hf_4bit` (`app/providers/local_hf_llm.py`, lazy-loaded from `[kaggle]`), a 3-attempt validation/safety retry loop, an n-gram variety guard (excluding cast names and catchphrases) + soft `hook_type` diversity rule, LLM + rule-based script safety, and a pre-render `FrameSafetyChecker` interface.
+
+```bash
+# Evaluate 20 scripts across validation, retries, safety, and variety stats (mock provider tests pipeline only):
+kidstube eval-scripts --n 20
+# Or:
+python -m app.cli eval-scripts --n 20
+```
 
 ### 3. Fetch Kaggle outputs onto your Mac (`fetch`)
 
@@ -99,7 +112,7 @@ python -m app.cli publish
 python -m app.cli publish --video-id 1
 ```
 
-*(In Phase 1, `youtube: mock` logs the guarded upload check without calling YouTube; real OAuth upload arrives in Phase 4.)*
+*(In Phase 2, `local_hf_4bit` is implemented with lazy optional `[kaggle]` imports; `kokoro` and `flux2_klein` arrive in Phase 3, and real YouTube OAuth upload arrives in Phase 4.)*
 
 ---
 

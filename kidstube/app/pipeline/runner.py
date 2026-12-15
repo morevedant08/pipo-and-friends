@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,19 +16,46 @@ from app.core.logging import get_logger
 from app.db.models import RenderJob, SafetyResult, Script, Topic, Video
 from app.providers.factory import ProviderRegistry, build_providers
 from app.render.ffmpeg_renderer import render_short_video
-from app.safety.checker import run_phase1_script_safety_stub
+from app.safety.checker import (
+    BasicFrameSafetyChecker,
+    FrameSafetyChecker,
+    extract_reason_category,
+)
 from app.schemas.pipeline import (
     MockRunSummary,
     RenderResult,
     ScriptDraft,
     TopicCandidate,
 )
-from app.scripts.generator import generate_script_draft
+from app.scripts.generator import ScriptRejectedError, generate_validated_script
+from app.scripts.variety import StoredScriptRef, load_recent_script_refs
 from app.topics.selector import select_mock_topic
 from app.visuals.generator import generate_visual_assets
 from app.voice.synthesizer import synthesize_voice_track
 
 logger = get_logger(__name__)
+
+
+class TopicSkippedError(RuntimeError):
+    """Raised when a topic is skipped after failing validation or safety checks."""
+
+    def __init__(
+        self,
+        topic_id: int,
+        topic_key: str,
+        skip_reason: str,
+        skip_category: str,
+        attempts: int,
+    ) -> None:
+        self.topic_id = topic_id
+        self.topic_key = topic_key
+        self.skip_reason = skip_reason
+        self.skip_category = skip_category
+        self.attempts = attempts
+        super().__init__(
+            f"Topic '{topic_key}' skipped ({skip_category}) after {attempts} attempt(s): "
+            f"{skip_reason}"
+        )
 
 
 @dataclass(frozen=True)
@@ -40,6 +68,8 @@ class SingleVideoExecution:
     render: RenderResult
     providers: ProviderRegistry
     work_dir: Path
+    safety_flagged: bool = False
+    safety_reasons: list[str] = field(default_factory=list)
 
 
 def execute_single_video_job(
@@ -49,6 +79,8 @@ def execute_single_video_job(
     format_override: str | None = None,
     work_root_dir: Path | None = None,
     providers: ProviderRegistry | None = None,
+    recent_scripts: Sequence[StoredScriptRef] | None = None,
+    frame_checker: FrameSafetyChecker | None = None,
 ) -> SingleVideoExecution:
     """Execute one video pipeline job using the active configured providers."""
     run_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -87,12 +119,52 @@ def execute_single_video_job(
     session.add(topic_row)
     session.flush()
 
-    # 2. Generate structured script
-    script_draft, prompt_used = generate_script_draft(
-        topic=topic_candidate,
-        config=config,
-        llm_provider=active_providers.llm,
+    # 2. Generate, validate, variety-check, and safety-check script (max 3 attempts)
+    history = (
+        list(recent_scripts)
+        if recent_scripts is not None
+        else load_recent_script_refs(session, limit=config.settings.safety.similarity_window)
     )
+    try:
+        outcome = generate_validated_script(
+            topic=topic_candidate,
+            config=config,
+            llm_provider=active_providers.llm,
+            recent_scripts=history,
+            run_safety=True,
+        )
+    except ScriptRejectedError as exc:
+        topic_row.status = "skipped"
+        topic_row.metadata_json = {
+            **(topic_row.metadata_json or {}),
+            "skip_reason": exc.primary_reason,
+            "skip_category": exc.reason_category,
+            "skip_attempts": exc.attempts,
+            "rejection_reasons": exc.reasons,
+        }
+        session.add(
+            SafetyResult(
+                script_id=None,
+                video_id=None,
+                stage="script",
+                passed=False,
+                flagged_for_review=True,
+                reasons_json=exc.reasons,
+            )
+        )
+        session.commit()
+        raise TopicSkippedError(
+            topic_id=topic_row.id,
+            topic_key=topic_candidate.topic_key,
+            skip_reason=exc.primary_reason,
+            skip_category=exc.reason_category,
+            attempts=exc.attempts,
+        ) from exc
+
+    script_draft = outcome.draft
+    prompt_used = outcome.prompt_used
+    script_safety = outcome.safety
+
     script_row = Script(
         topic_id=topic_row.id,
         title=script_draft.title,
@@ -106,29 +178,47 @@ def execute_single_video_job(
         hashtags_json=script_draft.hashtags,
         prompt_used=prompt_used,
         provider_name=active_providers.llm.provider_name,
-        attempt_number=1,
+        attempt_number=outcome.attempt_number,
         spoken_word_count=script_draft.spoken_word_count,
         estimated_duration_sec=script_draft.estimated_duration_sec,
-        status="generated",
+        status="flagged_for_review" if script_safety.flagged_for_review else "validated",
     )
     session.add(script_row)
     session.flush()
 
-    # 3. Baseline safety record
-    safety_check = run_phase1_script_safety_stub(script_draft)
-    session.add(
-        SafetyResult(
-            script_id=script_row.id,
-            video_id=None,
-            stage=safety_check.stage,
-            passed=safety_check.passed,
-            flagged_for_review=safety_check.flagged_for_review,
-            reasons_json=safety_check.reasons,
-        )
+    # 3. Record script safety outcome (hard failures never proceed past here)
+    script_safety_row = SafetyResult(
+        script_id=script_row.id,
+        video_id=None,
+        stage=script_safety.stage,
+        passed=script_safety.passed,
+        flagged_for_review=script_safety.flagged_for_review,
+        reasons_json=script_safety.reasons,
     )
-    if not safety_check.passed:
+    session.add(script_safety_row)
+    if not script_safety.passed:
+        topic_row.status = "skipped"
+        primary = (
+            script_safety.reasons[0]
+            if script_safety.reasons
+            else "Script failed safety check."
+        )
+        category = extract_reason_category(primary)
+        topic_row.metadata_json = {
+            **(topic_row.metadata_json or {}),
+            "skip_reason": primary,
+            "skip_category": category,
+            "skip_attempts": outcome.attempt_number,
+        }
+        script_row.status = "rejected"
         session.commit()
-        raise RuntimeError(f"Script failed safety check: {safety_check.reasons}")
+        raise TopicSkippedError(
+            topic_id=topic_row.id,
+            topic_key=topic_candidate.topic_key,
+            skip_reason=primary,
+            skip_category=category,
+            attempts=outcome.attempt_number,
+        )
 
     # 4. Synthesize voice + word timings
     voice_result = synthesize_voice_track(
@@ -145,6 +235,45 @@ def execute_single_video_job(
         image_provider=active_providers.image,
         output_dir=run_dir,
     )
+
+    # 5b. Pre-render frame safety check (failures never proceed to render)
+    active_frame_checker = frame_checker or BasicFrameSafetyChecker()
+    frame_safety = active_frame_checker.check_frames(
+        title_asset=title_asset,
+        scene_assets=scene_assets,
+        script=script_draft,
+        config=config,
+    )
+    frame_safety_row = SafetyResult(
+        script_id=script_row.id,
+        video_id=None,
+        stage=frame_safety.stage,
+        passed=frame_safety.passed,
+        flagged_for_review=frame_safety.flagged_for_review,
+        reasons_json=frame_safety.reasons,
+    )
+    session.add(frame_safety_row)
+    if not frame_safety.passed:
+        primary_frame = (
+            frame_safety.reasons[0] if frame_safety.reasons else "Frame safety check failed."
+        )
+        frame_category = extract_reason_category(primary_frame)
+        topic_row.status = "skipped"
+        topic_row.metadata_json = {
+            **(topic_row.metadata_json or {}),
+            "skip_reason": primary_frame,
+            "skip_category": frame_category,
+            "skip_attempts": outcome.attempt_number,
+        }
+        script_row.status = "rejected"
+        session.commit()
+        raise TopicSkippedError(
+            topic_id=topic_row.id,
+            topic_key=topic_candidate.topic_key,
+            skip_reason=primary_frame,
+            skip_category=frame_category,
+            attempts=outcome.attempt_number,
+        )
 
     # 6. Render real 9:16 MP4 with captions & procedural BGM
     started_at = datetime.now(UTC)
@@ -175,6 +304,12 @@ def execute_single_video_job(
     )
     session.add(video_row)
     session.flush()
+
+    script_safety_row.video_id = video_row.id
+    frame_safety_row.video_id = video_row.id
+
+    combined_flagged = script_safety.flagged_for_review or frame_safety.flagged_for_review
+    combined_reasons = [*script_safety.reasons, *frame_safety.reasons]
 
     render_job = RenderJob(
         video_id=video_row.id,
@@ -239,6 +374,8 @@ def execute_single_video_job(
         render=render_result,
         providers=active_providers,
         work_dir=run_dir,
+        safety_flagged=combined_flagged,
+        safety_reasons=combined_reasons,
     )
 
 

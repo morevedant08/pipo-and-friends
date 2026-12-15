@@ -81,6 +81,10 @@ safety:
   max_script_retries: 3
   block_copyrighted_terms: true
   require_human_review_on_flag: true
+  similarity_threshold: 0.45
+  similarity_window: 25
+  hook_diversity_max_count: 3
+  hook_diversity_window: 10
 
 publish:
   default_privacy_status: "private"

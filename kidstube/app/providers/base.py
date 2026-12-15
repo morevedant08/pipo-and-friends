@@ -8,6 +8,7 @@ from typing import Any
 
 from app.schemas.config import AudienceSettings, CharacterBible, CharacterProfile, FormatConfig
 from app.schemas.pipeline import (
+    SafetyJudgeVerdict,
     SceneLine,
     ScriptDraft,
     TopicCandidate,
@@ -41,6 +42,16 @@ class LLMProvider(ABC):
     @abstractmethod
     def extract_theme(self, raw_trend_text: str) -> str:
         """Extract an original, child-safe theme from a raw trend signal."""
+
+    def judge_script_safety(
+        self,
+        script: ScriptDraft,
+        bible: CharacterBible,
+        audience: AudienceSettings,
+        judge_prompt: str,
+    ) -> SafetyJudgeVerdict:
+        """Optionally run an LLM safety/factuality check returning a structured verdict."""
+        return SafetyJudgeVerdict(verdict="pass")
 
 
 class TTSProvider(ABC):

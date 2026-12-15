@@ -82,7 +82,7 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
             "status": "ok",
             "channel": bundle.settings.channel.name,
             "codename": bundle.settings.channel.codename,
-            "phase": 1,
+            "phase": 2,
             "providers": {
                 "llm": bundle.effective_llm_provider,
                 "tts": bundle.effective_tts_provider,

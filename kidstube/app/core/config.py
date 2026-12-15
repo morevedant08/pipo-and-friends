@@ -10,6 +10,7 @@ import yaml
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.config import (
+    BlocklistConfig,
     CharacterBible,
     FestivalsCatalog,
     FormatsCatalog,
@@ -70,6 +71,7 @@ class ConfigBundle:
     formats: FormatsCatalog
     languages: LanguagesCatalog
     festivals: FestivalsCatalog
+    blocklist: BlocklistConfig
 
     @property
     def artifacts_dir(self) -> Path:
@@ -136,6 +138,14 @@ def load_config(
     formats = FormatsCatalog.model_validate(_read_yaml(resolved_config_dir / "formats.yaml"))
     languages = LanguagesCatalog.model_validate(_read_yaml(resolved_config_dir / "languages.yaml"))
     festivals = FestivalsCatalog.model_validate(_read_yaml(resolved_config_dir / "festivals.yaml"))
+    blocklist_path = resolved_config_dir / "blocklist.yaml"
+    if not blocklist_path.exists():
+        blocklist_path = PACKAGE_ROOT / "config" / "blocklist.yaml"
+    blocklist = (
+        BlocklistConfig.model_validate(_read_yaml(blocklist_path))
+        if blocklist_path.exists()
+        else BlocklistConfig()
+    )
 
     return ConfigBundle(
         root_dir=resolved_root,
@@ -146,4 +156,5 @@ def load_config(
         formats=formats,
         languages=languages,
         festivals=festivals,
+        blocklist=blocklist,
     )

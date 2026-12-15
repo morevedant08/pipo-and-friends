@@ -131,6 +131,25 @@ class SafetyCheckResult(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
 
+class SafetyJudgeVerdict(BaseModel):
+    """Structured verdict returned by the LLM script safety/factuality judge."""
+
+    verdict: Literal["pass", "flag", "fail"]
+    reasons: list[str] = Field(default_factory=list)
+    uncertain_factual_claims: list[str] = Field(default_factory=list)
+
+
+class ScriptValidationResult(BaseModel):
+    """Validation and variety-check outcome for a generated script draft."""
+
+    passed: bool
+    hard_errors: list[str] = Field(default_factory=list)
+    review_flags: list[str] = Field(default_factory=list)
+    max_similarity: float = 0.0
+    similar_script_title: str | None = None
+    hook_type_count_in_window: int = 0
+
+
 class UploadRequest(BaseModel):
     """YouTube upload payload enforcing Private + Made-for-Kids defaults."""
 
@@ -214,6 +233,8 @@ class BatchVideoMetadata(BaseModel):
     providers: dict[str, str]
     privacy_status: Literal["private", "unlisted", "public"] = "private"
     self_declared_made_for_kids: bool = True
+    safety_flagged: bool = False
+    safety_reasons: list[str] = Field(default_factory=list)
     created_at: str
 
 
@@ -239,6 +260,8 @@ class BatchCheckpoint(BaseModel):
     completed_indices: list[int] = Field(default_factory=list)
     items: list[BatchCheckpointItem] = Field(default_factory=list)
     failed_indices: dict[str, str] = Field(default_factory=dict)
+    skipped_indices: dict[str, str] = Field(default_factory=dict)
+    skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
     updated_at: str
 
 
@@ -252,7 +275,42 @@ class BatchRunSummary(BaseModel):
     newly_rendered: int
     resumed_skipped: int
     total_completed: int
+    skipped_count: int = 0
+    skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
     items: list[BatchCheckpointItem]
+
+
+class ScriptEvalItemResult(BaseModel):
+    """Single-topic evaluation outcome from `kidstube eval-scripts`."""
+
+    index: int
+    topic_key: str
+    format_id: str
+    passed: bool
+    skipped: bool = False
+    attempts: int
+    hook_type: str | None = None
+    max_similarity: float = 0.0
+    flagged_for_review: bool = False
+    rejection_reasons: list[str] = Field(default_factory=list)
+    review_flags: list[str] = Field(default_factory=list)
+
+
+class ScriptEvalReport(BaseModel):
+    """Aggregate summary emitted by `kidstube eval-scripts`."""
+
+    provider_name: str
+    is_mock: bool
+    notice: str
+    requested_n: int
+    passed_count: int
+    skipped_count: int
+    pass_rate: float
+    avg_attempts: float
+    flagged_count: int
+    rejection_reasons: dict[str, int] = Field(default_factory=dict)
+    variety_stats: dict[str, Any] = Field(default_factory=dict)
+    items: list[ScriptEvalItemResult] = Field(default_factory=list)
 
 
 class FetchSummary(BaseModel):

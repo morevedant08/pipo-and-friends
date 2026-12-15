@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+
 from app.core.logging import get_logger
+from app.providers._mock_test_variants import TEST_MOCK_VARIANTS, build_variant_draft
 from app.providers.base import LLMProvider
 from app.schemas.config import AudienceSettings, CharacterBible, FormatConfig
-from app.schemas.pipeline import SceneLine, ScriptDraft, TopicCandidate
+from app.schemas.pipeline import SafetyJudgeVerdict, SceneLine, ScriptDraft, TopicCandidate
 
 logger = get_logger(__name__)
 
@@ -42,14 +45,76 @@ class MockLLMProvider(LLMProvider):
         if feedback:
             prompt_used += f" | RetryFeedback={feedback}"
 
-        draft = self._build_script_for_format(topic, format_cfg, bible, language)
+        variant_idx = 0
+        raw_variant = topic.metadata.get("mock_variant") if topic.metadata else None
+        if isinstance(raw_variant, int):
+            variant_idx = raw_variant % 3
+        if feedback:
+            lowered_fb = feedback.lower()
+            if (
+                "similarity" in lowered_fb
+                or "hook_type" in lowered_fb
+                or "hook diversity" in lowered_fb
+            ):
+                variant_idx = (variant_idx + 1) % 3
+                if "attempt 2" in lowered_fb:
+                    variant_idx = (variant_idx + 1) % 3
+
+        draft = self._build_script_for_format(
+            topic, format_cfg, bible, language, variant_index=variant_idx
+        )
         logger.info(
-            "MockLLMProvider generated script '%s' (%d words, %.1fs est)",
+            "MockLLMProvider generated script '%s' (%d words, %.1fs est, variant=%d)",
             draft.title,
             draft.spoken_word_count,
             draft.estimated_duration_sec,
+            variant_idx,
         )
         return draft, prompt_used
+
+    def judge_script_safety(
+        self,
+        script: ScriptDraft,
+        bible: CharacterBible,
+        audience: AudienceSettings,
+        judge_prompt: str,
+    ) -> SafetyJudgeVerdict:
+        """Deterministic rule-assisted mock safety judge for offline tests."""
+        text = " ".join(
+            [script.title, script.hook, script.lesson_or_fact, script.description]
+            + [s.line for s in script.scenes]
+        ).lower()
+        unsafe_cues = (
+            "scary",
+            "nightmare",
+            "horror",
+            "kill",
+            "murder",
+            "blood",
+            "weapon",
+            "coca-cola",
+            "peppa pig",
+            "paw patrol",
+            "mickey mouse",
+        )
+        hits = [cue for cue in unsafe_cues if re.search(rf"\b{re.escape(cue)}\b", text)]
+        if hits:
+            return SafetyJudgeVerdict(
+                verdict="fail",
+                reasons=[f"Mock safety judge detected unsafe/blocked term: {', '.join(hits)}"],
+            )
+        uncertain_claims: list[str] = []
+        if script.format_id in {"fun_fact", "quiz_time"}:
+            for pattern in (r"\b\d+\s*(?:%|percent|million|billion|years|miles)\b", r"\balways\b"):
+                for m in re.finditer(pattern, text):
+                    uncertain_claims.append(m.group(0))
+        if uncertain_claims:
+            return SafetyJudgeVerdict(
+                verdict="flag",
+                reasons=["Mock safety judge flagged quantitative or absolute factual claim."],
+                uncertain_factual_claims=uncertain_claims,
+            )
+        return SafetyJudgeVerdict(verdict="pass")
 
     def _scene(
         self,
@@ -83,8 +148,14 @@ class MockLLMProvider(LLMProvider):
         format_cfg: FormatConfig,
         bible: CharacterBible,
         language: str,
+        variant_index: int = 0,
     ) -> ScriptDraft:
         fmt_id = format_cfg.id
+        if variant_index > 0:
+            extra_variants = TEST_MOCK_VARIANTS.get(fmt_id, ())
+            if extra_variants:
+                spec = extra_variants[(variant_index - 1) % len(extra_variants)]
+                return build_variant_draft(spec, format_id=fmt_id, language=language, bible=bible)
 
         if fmt_id == "fun_fact":
             return ScriptDraft(

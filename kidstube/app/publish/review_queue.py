@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Script, Upload, Video
+from app.db.models import SafetyResult, Script, Upload, Video
 from app.schemas.pipeline import ReviewDecisionResult
 
 
@@ -40,6 +40,20 @@ def list_review_items(
         if status_filter and upload.review_status != status_filter:
             continue
         script = session.get(Script, video.script_id)
+        safety_rows = session.scalars(
+            select(SafetyResult).where(
+                or_(
+                    SafetyResult.video_id == video.id,
+                    SafetyResult.script_id == video.script_id,
+                )
+            )
+        ).all()
+        safety_flagged = any(row.flagged_for_review for row in safety_rows)
+        safety_reasons: list[str] = []
+        for row in safety_rows:
+            for reason in row.reasons_json or []:
+                if reason not in safety_reasons:
+                    safety_reasons.append(reason)
         items.append(
             {
                 "video_id": video.id,
@@ -54,6 +68,8 @@ def list_review_items(
                 "privacy_status": upload.privacy_status,
                 "made_for_kids": upload.self_declared_made_for_kids,
                 "external_video_id": upload.external_video_id,
+                "safety_flagged": safety_flagged,
+                "safety_reasons": safety_reasons,
                 "lesson_or_fact": script.lesson_or_fact if script else "",
                 "description": script.description if script else "",
                 "hashtags": script.hashtags_json if script else [],

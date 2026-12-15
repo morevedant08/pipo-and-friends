@@ -29,6 +29,13 @@ dev = [
     "mypy>=1.13.0",
     "types-PyYAML>=6.0.12",
 ]
+kaggle = [
+    "torch>=2.4.0",
+    "transformers>=4.46.0",
+    "bitsandbytes>=0.44.0",
+    "accelerate>=1.0.0",
+    "huggingface-hub>=0.26.0",
+]
 
 [project.scripts]
 kidstube = "app.cli:main"

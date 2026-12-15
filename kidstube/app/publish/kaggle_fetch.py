@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
-from app.db.models import ContentAttribute, Script, Topic, Upload, Video
+from app.db.models import ContentAttribute, SafetyResult, Script, Topic, Upload, Video
 from app.schemas.pipeline import BatchVideoMetadata, FetchSummary
 
 logger = get_logger(__name__)
@@ -170,6 +170,18 @@ def import_batch_directory(dest_dir: Path, session: Session) -> FetchSummary:
         )
         session.add(video_row)
         session.flush()
+
+        if meta.safety_flagged or meta.safety_reasons:
+            session.add(
+                SafetyResult(
+                    script_id=script_row.id,
+                    video_id=video_row.id,
+                    stage="script",
+                    passed=True,
+                    flagged_for_review=meta.safety_flagged,
+                    reasons_json=meta.safety_reasons,
+                )
+            )
 
         session.add(
             ContentAttribute(

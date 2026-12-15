@@ -82,6 +82,8 @@
     .badge.pending_review { background: #fef3c7; color: #92400e; }
     .badge.approved { background: #dcfce7; color: #166534; }
     .badge.rejected { background: #fee2e2; color: #991b1b; }
+    .badge.flagged { background: #fef3c7; color: #92400e; }
+    .safety-note { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; padding: 6px 8px; font-size: 0.8rem; color: #92400e; }
     .title { font-weight: 700; font-size: 1.05rem; }
     .lesson { font-size: 0.88rem; color: var(--muted); }
     .actions { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
@@ -129,6 +131,11 @@
       await fetch(`/review/${videoId}/${action}`, { method: 'POST' });
       loadQueue();
     }
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text == null ? '' : String(text);
+      return div.innerHTML;
+    }
     async function loadQueue() {
       const q = currentFilter ? `?status=${encodeURIComponent(currentFilter)}` : '';
       const res = await fetch('/review/items' + q);
@@ -155,11 +162,13 @@
               <span class="badge ${item.review_status}">${item.review_status}</span>
               <span class="badge">${item.format_id}</span>
               <span class="badge">${item.duration_sec.toFixed(1)}s</span>
-              <span class="badge">privacy: ${item.privacy_status}</span>
-              <span class="badge">kids: ${item.made_for_kids}</span>
+              <span class="badge">privacy: ${escapeHtml(item.privacy_status)}</span>
+              <span class="badge">kids: ${escapeHtml(item.made_for_kids)}</span>
+              ${item.safety_flagged ? '<span class="badge flagged">flagged</span>' : ''}
             </div>
-            <div class="title">#${item.video_id} — ${item.title}</div>
-            <div class="lesson">${item.lesson_or_fact || item.description}</div>
+            <div class="title">#${item.video_id} — ${escapeHtml(item.title)}</div>
+            <div class="lesson">${escapeHtml(item.lesson_or_fact || item.description)}</div>
+            ${item.safety_flagged && item.safety_reasons && item.safety_reasons.length ? `<div class="safety-note">Review flag: ${escapeHtml(item.safety_reasons.join('; '))}</div>` : ''}
             <div class="actions">
               <button class="btn-approve" onclick="decide(${item.video_id}, 'approve')">Approve</button>
               <button class="btn-reject" onclick="decide(${item.video_id}, 'reject')">Reject</button>
