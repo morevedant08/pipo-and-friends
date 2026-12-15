@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.db.models import ContentAttribute, SafetyResult, Script, Topic, Upload, Video
-from app.schemas.pipeline import BatchVideoMetadata, FetchSummary
+from app.schemas.pipeline import AssetManifest, AssetRecord, BatchVideoMetadata, FetchSummary
+from app.visuals.assets import MANIFEST_FILENAME, load_asset_manifest, save_asset_manifest
 
 logger = get_logger(__name__)
 
@@ -65,11 +66,102 @@ def _duration_bucket(duration_sec: float) -> str:
     return "long_48_60"
 
 
-def import_batch_directory(dest_dir: Path, session: Session) -> FetchSummary:
-    """Scan `dest_dir` for MP4 + metadata JSON pairs and queue them for Mac review."""
+def _import_downloaded_assets(
+    source_dir: Path,
+    target_assets_dir: Path,
+) -> tuple[int, int]:
+    """Import any Kaggle-generated `manifest.json` + PNGs into `assets/` as pending."""
+    imported = 0
+    skipped = 0
+    manifest_files = sorted(source_dir.rglob(MANIFEST_FILENAME))
+    if not manifest_files:
+        return 0, 0
+
+    target_dir = target_assets_dir.expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_manifest_path = target_dir / MANIFEST_FILENAME
+    local_manifest = (
+        load_asset_manifest(target_dir)
+        if target_manifest_path.exists()
+        else AssetManifest(assets=[], updated_at="")
+    )
+    local_by_id: dict[str, AssetRecord] = {rec.asset_id: rec for rec in local_manifest.assets}
+
+    for src_manifest_path in manifest_files:
+        try:
+            remote_manifest = AssetManifest.model_validate_json(
+                src_manifest_path.read_text(encoding="utf-8")
+            )
+        except Exception:
+            logger.debug("Skipping unrecognized manifest file: %s", src_manifest_path)
+            continue
+
+        for rec in remote_manifest.assets:
+            existing = local_by_id.get(rec.asset_id)
+            if (
+                existing is not None
+                and existing.status == "approved"
+                and (target_dir / existing.relative_path).exists()
+            ):
+                skipped += 1
+                continue
+
+            src_png = src_manifest_path.parent / rec.relative_path
+            if not src_png.exists():
+                # Also look under relative leaf path if flattened by Kaggle output download
+                leaf_rel = (
+                    Path(rec.character_id) / f"{rec.pose}.png"
+                    if rec.kind == "character" and rec.character_id and rec.pose
+                    else Path("backgrounds") / f"{rec.name}.png"
+                )
+                alt_png = src_manifest_path.parent / leaf_rel
+                if alt_png.exists():
+                    src_png = alt_png
+                else:
+                    logger.warning("Fetched asset %s missing PNG at %s", rec.asset_id, src_png)
+                    continue
+
+            if rec.kind == "character" and rec.character_id and rec.pose:
+                pending_rel = f"pending/{rec.character_id}/{rec.pose}.png"
+            else:
+                pending_rel = f"pending/backgrounds/{rec.name}.png"
+
+            dst_png = target_dir / pending_rel
+            dst_png.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_png, dst_png)
+
+            # Imported Kaggle assets ALWAYS stay status="pending" until human approval at /assets
+            local_by_id[rec.asset_id] = rec.model_copy(
+                update={
+                    "relative_path": pending_rel,
+                    "status": "pending",
+                }
+            )
+            imported += 1
+
+    if imported:
+        local_manifest.assets = sorted(
+            local_by_id.values(), key=lambda r: (r.kind != "character", r.asset_id)
+        )
+        save_asset_manifest(target_dir, local_manifest)
+
+    return imported, skipped
+
+
+def import_batch_directory(
+    dest_dir: Path,
+    session: Session,
+    assets_dir: Path | None = None,
+) -> FetchSummary:
+    """Scan `dest_dir` for MP4 + metadata JSON pairs and Kaggle asset manifests."""
     resolved_dir = dest_dir.expanduser().resolve()
     if not resolved_dir.exists():
         raise FileNotFoundError(f"Fetch directory does not exist: {resolved_dir}")
+
+    imported_assets = 0
+    skipped_assets = 0
+    if assets_dir is not None:
+        imported_assets, skipped_assets = _import_downloaded_assets(resolved_dir, assets_dir)
 
     imported_ids: list[int] = []
     skipped_existing = 0
@@ -77,7 +169,7 @@ def import_batch_directory(dest_dir: Path, session: Session) -> FetchSummary:
     meta_files = sorted(
         p
         for p in resolved_dir.rglob("*.json")
-        if p.name != "checkpoint.json" and not p.name.endswith(".tmp")
+        if p.name not in {"checkpoint.json", MANIFEST_FILENAME} and not p.name.endswith(".tmp")
     )
     for meta_path in meta_files:
         raw_text = meta_path.read_text(encoding="utf-8")
@@ -219,6 +311,8 @@ def import_batch_directory(dest_dir: Path, session: Session) -> FetchSummary:
         imported_count=len(imported_ids),
         skipped_existing_count=skipped_existing,
         imported_video_ids=imported_ids,
+        imported_assets_count=imported_assets,
+        skipped_existing_assets_count=skipped_assets,
     )
 
 
@@ -230,9 +324,9 @@ def fetch_kaggle_batch(
     from_dir: Path | None = None,
     client: KaggleDownloadClient | None = None,
 ) -> FetchSummary:
-    """Download Kaggle outputs (or read `--from-dir`) and register them in SQLite."""
+    """Download Kaggle outputs (or read `--from-dir`) and register videos + pending assets."""
     if from_dir is not None:
-        summary = import_batch_directory(from_dir, session)
+        summary = import_batch_directory(from_dir, session, assets_dir=config.assets_dir)
         summary.source = f"local_dir:{from_dir}"
         return summary
 
@@ -255,6 +349,6 @@ def fetch_kaggle_batch(
     )
     dl_client.download_outputs(resolved_slug, dest_dir)
 
-    summary = import_batch_directory(dest_dir, session)
+    summary = import_batch_directory(dest_dir, session, assets_dir=config.assets_dir)
     summary.source = f"kaggle:{resolved_slug}"
     return summary

@@ -235,6 +235,7 @@ class BatchVideoMetadata(BaseModel):
     self_declared_made_for_kids: bool = True
     safety_flagged: bool = False
     safety_reasons: list[str] = Field(default_factory=list)
+    stage_timings: dict[str, float] = Field(default_factory=dict)
     created_at: str
 
 
@@ -277,6 +278,7 @@ class BatchRunSummary(BaseModel):
     total_completed: int
     skipped_count: int = 0
     skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
+    stage_timings_sec: dict[str, float] = Field(default_factory=dict)
     items: list[BatchCheckpointItem]
 
 
@@ -321,6 +323,8 @@ class FetchSummary(BaseModel):
     imported_count: int
     skipped_existing_count: int
     imported_video_ids: list[int] = Field(default_factory=list)
+    imported_assets_count: int = 0
+    skipped_existing_assets_count: int = 0
 
 
 class ReviewDecisionResult(BaseModel):
@@ -339,3 +343,56 @@ class PublishBatchSummary(BaseModel):
     attempted_count: int
     published_count: int
     results: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AssetRecord(BaseModel):
+    """Single generated character pose or background asset tracked in assets/manifest.json."""
+
+    asset_id: str
+    kind: Literal["character", "background"]
+    character_id: str | None = None
+    pose: str | None = None
+    name: str
+    relative_path: str
+    prompt: str
+    seed: int
+    model: str
+    status: Literal["pending", "approved", "rejected"] = "pending"
+    notes: str = ""
+    created_at: str
+    updated_at: str
+
+
+class AssetManifest(BaseModel):
+    """Curated asset library manifest stored at assets/manifest.json."""
+
+    version: int = 1
+    assets: list[AssetRecord] = Field(default_factory=list)
+    updated_at: str
+
+
+class AssetBuildSummary(BaseModel):
+    """Summary emitted by `kidstube build-assets`."""
+
+    assets_dir: str
+    manifest_path: str
+    provider_name: str
+    model_id: str
+    newly_generated: int
+    skipped_existing: int
+    total_assets: int
+    pending_count: int
+    approved_count: int
+    rejected_count: int
+
+
+class AssetDecisionResult(BaseModel):
+    """Outcome of approving, rejecting, or regenerating an asset."""
+
+    asset_id: str
+    kind: Literal["character", "background"]
+    name: str
+    status: Literal["pending", "approved", "rejected"]
+    relative_path: str
+    seed: int
+    notes: str = ""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ class SingleVideoExecution:
     work_dir: Path
     safety_flagged: bool = False
     safety_reasons: list[str] = field(default_factory=list)
+    stage_timings: dict[str, float] = field(default_factory=dict)
 
 
 def execute_single_video_job(
@@ -83,6 +85,7 @@ def execute_single_video_job(
     frame_checker: FrameSafetyChecker | None = None,
 ) -> SingleVideoExecution:
     """Execute one video pipeline job using the active configured providers."""
+    job_t0 = time.perf_counter()
     run_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     run_dir = (work_root_dir or config.artifacts_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -120,6 +123,7 @@ def execute_single_video_job(
     session.flush()
 
     # 2. Generate, validate, variety-check, and safety-check script (max 3 attempts)
+    t_script0 = time.perf_counter()
     history = (
         list(recent_scripts)
         if recent_scripts is not None
@@ -220,15 +224,20 @@ def execute_single_video_job(
             attempts=outcome.attempt_number,
         )
 
+    script_sec = round(time.perf_counter() - t_script0, 3)
+
     # 4. Synthesize voice + word timings
+    t_voice0 = time.perf_counter()
     voice_result = synthesize_voice_track(
         script=script_draft,
         config=config,
         tts_provider=active_providers.tts,
         output_dir=run_dir,
     )
+    voice_sec = round(time.perf_counter() - t_voice0, 3)
 
-    # 5. Generate character-consistent 9:16 visuals
+    # 5. Compose scene visuals from approved assets (or ephemeral mock assets) + frame safety
+    t_compose0 = time.perf_counter()
     title_asset, scene_assets = generate_visual_assets(
         script=script_draft,
         config=config,
@@ -244,6 +253,7 @@ def execute_single_video_job(
         script=script_draft,
         config=config,
     )
+    compose_sec = round(time.perf_counter() - t_compose0, 3)
     frame_safety_row = SafetyResult(
         script_id=script_row.id,
         video_id=None,
@@ -276,6 +286,7 @@ def execute_single_video_job(
         )
 
     # 6. Render real 9:16 MP4 with captions & procedural BGM
+    t_render0 = time.perf_counter()
     started_at = datetime.now(UTC)
     render_result, caption_overlays = render_short_video(
         title_asset=title_asset,
@@ -285,6 +296,7 @@ def execute_single_video_job(
         output_dir=run_dir,
     )
     completed_at = datetime.now(UTC)
+    render_sec = round(time.perf_counter() - t_render0, 3)
 
     # 7. Persist Video, RenderJob, and ContentAttribute rows (no uploads here)
     video_row = Video(
@@ -366,7 +378,20 @@ def execute_single_video_job(
         characters_used=script_draft.characters_used,
         upload_status="not_uploaded_phase_1",
     )
-    logger.info("Pipeline job completed: run_id=%s, video=%s", run_id, render_result.video_path)
+    total_sec = round(time.perf_counter() - job_t0, 3)
+    stage_timings = {
+        "script_sec": script_sec,
+        "voice_sec": voice_sec,
+        "compose_sec": compose_sec,
+        "render_sec": render_sec,
+        "total_sec": total_sec,
+    }
+    logger.info(
+        "Pipeline job completed: run_id=%s, timings=%s, video=%s",
+        run_id,
+        stage_timings,
+        render_result.video_path,
+    )
     return SingleVideoExecution(
         summary=summary,
         topic=topic_candidate,
@@ -376,6 +401,7 @@ def execute_single_video_job(
         work_dir=run_dir,
         safety_flagged=combined_flagged,
         safety_reasons=combined_reasons,
+        stage_timings=stage_timings,
     )
 
 

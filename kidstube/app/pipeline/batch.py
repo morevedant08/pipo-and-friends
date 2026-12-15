@@ -22,6 +22,7 @@ from app.schemas.pipeline import (
     BatchRunSummary,
     BatchVideoMetadata,
 )
+from app.visuals.assets import MANIFEST_FILENAME, assert_approved_assets_available
 
 logger = get_logger(__name__)
 
@@ -75,6 +76,13 @@ def run_batch_pipeline(
     checkpoint_path = resolved_out / CHECKPOINT_FILENAME
 
     active_providers = providers or build_providers(config)
+    # Fail EARLY in real/curated asset mode if there are no approved assets on disk
+    if (
+        active_providers.image.provider_name != "mock_image"
+        or (config.assets_dir / MANIFEST_FILENAME).exists()
+    ):
+        assert_approved_assets_available(config)
+
     checkpoint = _load_or_init_checkpoint(checkpoint_path, n)
 
     existing_by_idx: dict[int, BatchCheckpointItem] = {
@@ -85,6 +93,13 @@ def run_batch_pipeline(
 
     newly_rendered = 0
     resumed_skipped = 0
+    timing_totals: dict[str, float] = {
+        "script_sec": 0.0,
+        "voice_sec": 0.0,
+        "compose_sec": 0.0,
+        "render_sec": 0.0,
+        "total_sec": 0.0,
+    }
 
     for idx in range(n):
         if idx in existing_by_idx:
@@ -185,9 +200,12 @@ def run_batch_pipeline(
             self_declared_made_for_kids=True,
             safety_flagged=execution.safety_flagged,
             safety_reasons=execution.safety_reasons,
+            stage_timings=execution.stage_timings,
             created_at=datetime.now(UTC).isoformat(),
         )
         _atomic_write_text(final_meta, meta.model_dump_json(indent=2))
+        for k, val in execution.stage_timings.items():
+            timing_totals[k] = round(timing_totals.get(k, 0.0) + float(val), 3)
 
         if not keep_work_dirs and execution.work_dir.exists():
             shutil.rmtree(execution.work_dir, ignore_errors=True)
@@ -216,6 +234,13 @@ def run_batch_pipeline(
     if not keep_work_dirs and work_root.exists() and not any(work_root.iterdir()):
         work_root.rmdir()
 
+    stage_summary: dict[str, float] = {}
+    if newly_rendered > 0:
+        for k, total_v in timing_totals.items():
+            stage_summary[f"total_{k}"] = round(total_v, 3)
+            stage_summary[f"avg_{k}"] = round(total_v / newly_rendered, 3)
+    logger.info("Batch stage timings (%d rendered): %s", newly_rendered, stage_summary)
+
     final_items = [existing_by_idx[k] for k in sorted(existing_by_idx) if k < n]
     return BatchRunSummary(
         batch_id=checkpoint.batch_id,
@@ -227,5 +252,6 @@ def run_batch_pipeline(
         total_completed=len(final_items),
         skipped_count=len(checkpoint.skipped_indices),
         skip_counts_by_reason=dict(checkpoint.skip_counts_by_reason),
+        stage_timings_sec=stage_summary,
         items=final_items,
     )

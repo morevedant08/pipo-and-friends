@@ -29,6 +29,7 @@ def test_config(tmp_path: Path) -> ConfigBundle:
         update={
             "artifacts_dir": str(tmp_path / "artifacts"),
             "data_dir": str(tmp_path / "data"),
+            "assets_dir": str(tmp_path / "assets"),
         }
     )
     updated_settings = bundle.settings.model_copy(update={"storage": updated_storage})

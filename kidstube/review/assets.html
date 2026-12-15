@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipo &amp; Friends — Asset Curation</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --ink: #1e2433;
+      --muted: #616b82;
+      --accent: #2a9d8f;
+      --approve: #2a9d8f;
+      --reject: #e63946;
+      --regen: #457b9d;
+      --border: #e1e6ef;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    header {
+      max-width: 1180px;
+      margin: 0 auto 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .subtitle { color: var(--muted); font-size: 0.92rem; }
+    .nav-link {
+      display: inline-block;
+      margin-top: 6px;
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+    .filters button {
+      border: 1px solid var(--border);
+      background: var(--card);
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .filters button.active {
+      background: var(--accent);
+      color: white;
+      border-color: var(--accent);
+    }
+    .grid {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    }
+    .preview {
+      height: 240px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
+      background-image:
+        linear-gradient(45deg, #eaeef5 25%, transparent 25%),
+        linear-gradient(-45deg, #eaeef5 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #eaeef5 75%),
+        linear-gradient(-45deg, transparent 75%, #eaeef5 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    }
+    .preview img {
+      max-height: 220px;
+      max-width: 100%;
+      object-fit: contain;
+    }
+    .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; font-size: 0.76rem; }
+    .badge { padding: 3px 8px; border-radius: 999px; background: #eef2f7; font-weight: 600; }
+    .badge.pending { background: #fef3c7; color: #92400e; }
+    .badge.approved { background: #dcfce7; color: #166534; }
+    .badge.rejected { background: #fee2e2; color: #991b1b; }
+    .title { font-weight: 700; font-size: 1rem; }
+    .meta { font-size: 0.8rem; color: var(--muted); word-break: break-word; }
+    .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
+    .actions button {
+      flex: 1;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    .btn-approve { background: var(--approve); }
+    .btn-reject { background: var(--reject); }
+    .btn-regen { background: var(--regen); }
+    .empty { max-width: 1180px; margin: 40px auto; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Pipo &amp; Friends — Asset Curation</h1>
+      <div class="subtitle">Approve or reject character poses and backgrounds before Kaggle batch composition</div>
+      <a class="nav-link" href="/review">&larr; Back to Video Review Queue</a>
+    </div>
+    <div class="filters">
+      <button onclick="setFilter('')" id="f-all" class="active">All</button>
+      <button onclick="setFilter('pending')" id="f-pending">Pending</button>
+      <button onclick="setFilter('approved')" id="f-approved">Approved</button>
+      <button onclick="setFilter('rejected')" id="f-rejected">Rejected</button>
+    </div>
+  </header>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty" style="display:none;">
+    No assets in this view yet. Run <code>kidstube build-assets --mock</code> or <code>kidstube fetch</code>.
+  </div>
+
+  <script>
+    let currentFilter = '';
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text == null ? '' : String(text);
+      return div.innerHTML;
+    }
+    function setFilter(status) {
+      currentFilter = status;
+      document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
+      document.getElementById('f-' + (status || 'all')).classList.add('active');
+      loadAssets();
+    }
+    async function assetAction(assetId, action) {
+      const res = await fetch(`/assets/${encodeURIComponent(assetId)}/${action}`, { method: 'POST' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        alert(err.detail || 'Action failed');
+      }
+      loadAssets();
+    }
+    async function loadAssets() {
+      const q = currentFilter ? `?status=${encodeURIComponent(currentFilter)}` : '';
+      const res = await fetch('/assets/items' + q);
+      const items = await res.json();
+      const grid = document.getElementById('grid');
+      const empty = document.getElementById('empty');
+      grid.innerHTML = '';
+      if (!items.length) {
+        empty.style.display = 'block';
+        return;
+      }
+      empty.style.display = 'none';
+      for (const item of items) {
+        const card = document.createElement('div');
+        card.className = 'card';
+        const cacheBust = encodeURIComponent(item.updated_at || item.seed || '');
+        card.innerHTML = `
+          <div class="preview">
+            <img src="/assets/media/${encodeURIComponent(item.asset_id)}?v=${cacheBust}" alt="${escapeHtml(item.name)}" />
+          </div>
+          <div class="body">
+            <div class="badges">
+              <span class="badge ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span>
+              <span class="badge">${escapeHtml(item.kind)}</span>
+              <span class="badge">seed: ${escapeHtml(item.seed)}</span>
+            </div>
+            <div class="title">${escapeHtml(item.name)}</div>
+            <div class="meta">${escapeHtml(item.relative_path)} (${escapeHtml(item.model)})</div>
+            <div class="actions">
+              <button class="btn-approve" onclick="assetAction('${escapeHtml(item.asset_id)}', 'approve')">Approve</button>
+              <button class="btn-reject" onclick="assetAction('${escapeHtml(item.asset_id)}', 'reject')">Reject</button>
+              <button class="btn-regen" onclick="assetAction('${escapeHtml(item.asset_id)}', 'regenerate')">Regen</button>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+    }
+    loadAssets();
+  </script>
+</body>
+</html>

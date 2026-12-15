@@ -19,6 +19,8 @@ class VoiceStyleConfig(BaseModel):
     tone: str
     pitch_hz: int = Field(ge=80, le=800)
     speaking_rate_wpm: int = Field(ge=80, le=220)
+    kokoro_voice: str = "af_heart"
+    kokoro_speed: float | None = Field(default=None, ge=0.5, le=2.0)
 
 
 class CharacterPalette(BaseModel):
@@ -108,6 +110,8 @@ class LanguageConfig(BaseModel):
     target_countries: list[str]
     words_per_minute: int = Field(ge=80, le=220)
     caption_font_hint: str
+    kokoro_lang_code: str = "a"
+    kokoro_voices: dict[str, str] = Field(default_factory=dict)
 
 
 class LanguagesCatalog(BaseModel):
@@ -246,6 +250,37 @@ class PublishSettings(BaseModel):
 class StorageSettings(BaseModel):
     artifacts_dir: str = "artifacts"
     data_dir: str = "data"
+    assets_dir: str = "assets"
+
+
+class CharacterPoseSpec(BaseModel):
+    """Single character pose definition for the asset library."""
+
+    id: str
+    prompt_hint: str
+
+
+class BackgroundSpec(BaseModel):
+    """Single background environment definition for the asset library."""
+
+    id: str
+    prompt: str
+    keywords: list[str] = Field(default_factory=list)
+
+
+class AssetsConfig(BaseModel):
+    """Configuration for generated character pose and background asset libraries."""
+
+    max_character_dim: int = Field(default=768, ge=128, le=2048)
+    background_width: int = Field(default=720, ge=240, le=1080)
+    background_height: int = Field(default=1280, ge=426, le=1920)
+    generation_width: int = Field(default=768, ge=256, le=1536)
+    generation_height: int = Field(default=768, ge=256, le=1536)
+    bg_generation_width: int = Field(default=720, ge=256, le=1080)
+    bg_generation_height: int = Field(default=1280, ge=426, le=1920)
+    base_seed: int = 4200
+    character_poses: list[CharacterPoseSpec] = Field(default_factory=list)
+    backgrounds: list[BackgroundSpec] = Field(default_factory=list)
 
 
 class SettingsConfig(BaseModel):

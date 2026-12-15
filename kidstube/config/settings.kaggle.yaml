@@ -92,3 +92,4 @@ publish:
 storage:
   artifacts_dir: "artifacts"
   data_dir: "data"
+  assets_dir: "assets"

@@ -8,6 +8,14 @@ languages:
     target_countries: ["US", "GB", "CA", "AU", "IN"]
     words_per_minute: 135
     caption_font_hint: "sans-serif-bold"
+    kokoro_lang_code: "a"
+    kokoro_voices:
+      pipo: "am_puck"
+      luna: "af_heart"
+      bobo: "am_fenrir"
+      grumpo: "am_onyx"
+      trixy: "af_bella"
+      professor_hoot: "bm_george"
 
   hi:
     name: "Hindi"
@@ -16,6 +24,8 @@ languages:
     target_countries: ["IN"]
     words_per_minute: 130
     caption_font_hint: "NotoSansDevanagari-Bold"
+    kokoro_lang_code: "h"
+    kokoro_voices: {}
 
   es:
     name: "Spanish"
@@ -24,6 +34,8 @@ languages:
     target_countries: ["ES", "MX", "US", "CO"]
     words_per_minute: 135
     caption_font_hint: "sans-serif-bold"
+    kokoro_lang_code: "e"
+    kokoro_voices: {}
 
   pt:
     name: "Portuguese"
@@ -32,3 +44,5 @@ languages:
     target_countries: ["BR", "PT"]
     words_per_minute: 135
     caption_font_hint: "sans-serif-bold"
+    kokoro_lang_code: "p"
+    kokoro_voices: {}

@@ -18,7 +18,14 @@ from app.db.models import Video
 from app.db.session import create_db_engine, create_session_factory, get_session, init_db
 from app.pipeline.runner import run_mock_pipeline
 from app.publish.review_queue import list_review_items, set_review_decision
-from app.schemas.pipeline import MockRunSummary, ReviewDecisionResult
+from app.schemas.pipeline import AssetDecisionResult, MockRunSummary, ReviewDecisionResult
+from app.visuals.assets import (
+    approve_asset,
+    list_asset_records,
+    load_asset_manifest,
+    regenerate_asset,
+    reject_asset,
+)
 
 
 class MockRunRequest(BaseModel):
@@ -82,7 +89,7 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
             "status": "ok",
             "channel": bundle.settings.channel.name,
             "codename": bundle.settings.channel.codename,
-            "phase": 2,
+            "phase": 3,
             "providers": {
                 "llm": bundle.effective_llm_provider,
                 "tts": bundle.effective_tts_provider,
@@ -197,6 +204,82 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/assets", response_class=HTMLResponse)
+    def assets_ui(bundle: ConfigDep) -> HTMLResponse:
+        ui_path = bundle.root_dir / "review" / "assets.html"
+        if not ui_path.exists():
+            raise HTTPException(status_code=404, detail="Assets UI template not found.")
+        return HTMLResponse(ui_path.read_text(encoding="utf-8"))
+
+    @app.get("/assets/items")
+    def get_asset_items(
+        bundle: ConfigDep,
+        status: str | None = None,
+        kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return list_asset_records(
+            assets_dir=bundle.assets_dir,
+            status_filter=status,
+            kind_filter=kind,
+        )
+
+    @app.get("/assets/media/{asset_id}")
+    def stream_asset_image(asset_id: str, bundle: ConfigDep) -> FileResponse:
+        try:
+            manifest = load_asset_manifest(bundle.assets_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        rec = next((a for a in manifest.assets if a.asset_id == asset_id), None)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
+        base_dir = bundle.assets_dir.resolve()
+        candidate = (base_dir / rec.relative_path).resolve()
+        if not candidate.is_relative_to(base_dir) or not candidate.exists():
+            raise HTTPException(status_code=404, detail="Asset PNG file not found.")
+        return FileResponse(candidate, media_type="image/png")
+
+    @app.post("/assets/{asset_id}/approve", response_model=AssetDecisionResult)
+    def approve_asset_endpoint(
+        asset_id: str,
+        bundle: ConfigDep,
+        payload: ReviewActionRequest | None = None,
+    ) -> AssetDecisionResult:
+        try:
+            return approve_asset(
+                assets_dir=bundle.assets_dir,
+                asset_id=asset_id,
+                notes=payload.notes if payload else "",
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/assets/{asset_id}/reject", response_model=AssetDecisionResult)
+    def reject_asset_endpoint(
+        asset_id: str,
+        bundle: ConfigDep,
+        payload: ReviewActionRequest | None = None,
+    ) -> AssetDecisionResult:
+        try:
+            return reject_asset(
+                assets_dir=bundle.assets_dir,
+                asset_id=asset_id,
+                notes=payload.notes if payload else "",
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/assets/{asset_id}/regenerate", response_model=AssetDecisionResult)
+    def regenerate_asset_endpoint(
+        asset_id: str,
+        bundle: ConfigDep,
+    ) -> AssetDecisionResult:
+        try:
+            return regenerate_asset(config=bundle, asset_id=asset_id)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
 

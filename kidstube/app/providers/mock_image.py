@@ -11,6 +11,7 @@ from app.core.logging import get_logger
 from app.providers.base import ImageProvider
 from app.schemas.config import CharacterBible, CharacterProfile
 from app.schemas.pipeline import SceneLine, VisualAsset
+from app.visuals.cutout import trim_and_resize_rgba
 
 logger = get_logger(__name__)
 
@@ -294,6 +295,155 @@ def _draw_character(
             draw.arc(box(-36, -15, 36, 28), start=15, end=165, fill=ol, width=max(4, int(6 * s)))
         else:
             draw.arc(box(-45, 10, 45, 50), start=15, end=165, fill=ol, width=max(4, int(6 * s)))
+
+
+def _draw_pose_overlay(
+    draw: ImageDraw.ImageDraw,
+    char: CharacterProfile,
+    pose: str,
+    cx: int,
+    cy: int,
+    scale: float,
+) -> None:
+    """Apply simple Pillow expression/pose variations for mock character asset libraries."""
+    s = scale
+    ol = char.palette.outline
+    w = max(3, int(5 * s))
+    if pose == "surprised":
+        draw.ellipse(
+            [(cx - 18 * s, cy + 4 * s), (cx + 18 * s, cy + 42 * s)],
+            fill="#FF758F",
+            outline=ol,
+            width=w,
+        )
+    elif pose == "talking":
+        draw.chord(
+            [(cx - 26 * s, cy - 2 * s), (cx + 26 * s, cy + 40 * s)],
+            start=0,
+            end=180,
+            fill="#FF758F",
+            outline=ol,
+            width=w,
+        )
+    elif pose == "sad":
+        draw.arc(
+            [(cx - 32 * s, cy + 8 * s), (cx + 32 * s, cy + 44 * s)],
+            start=200,
+            end=340,
+            fill=ol,
+            width=w,
+        )
+    elif pose == "naughty_grin":
+        draw.arc(
+            [(cx - 38 * s, cy - 10 * s), (cx + 38 * s, cy + 32 * s)],
+            start=10,
+            end=170,
+            fill=ol,
+            width=w,
+        )
+        draw.line(
+            [(cx - 65 * s, cy - 102 * s), (cx - 18 * s, cy - 86 * s)],
+            fill=ol,
+            width=w,
+        )
+
+
+def render_mock_character_pose(
+    char: CharacterProfile,
+    pose: str,
+    output_path: Path,
+    max_dim: int = 768,
+) -> Path:
+    """Render a transparent RGBA Pillow character pose sprite for local/mock asset testing."""
+    canvas_size = 768
+    img = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    _draw_character(draw, char, cx=canvas_size // 2, cy=int(canvas_size * 0.56), scale=1.28)
+    _draw_pose_overlay(
+        draw, char, pose=pose, cx=canvas_size // 2, cy=int(canvas_size * 0.56), scale=1.28
+    )
+
+    if pose == "walking":
+        img = img.rotate(-6, resample=Image.Resampling.BICUBIC, expand=False)
+
+    trimmed = trim_and_resize_rgba(img, max_dim=max_dim, pad_px=12)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    trimmed.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def render_mock_background(
+    bg_id: str,
+    output_path: Path,
+    width: int = 720,
+    height: int = 1280,
+) -> Path:
+    """Render a distinct storybook background PNG for local/mock scene composition."""
+    palettes = {
+        "garden": ("#CBEFFF", "#95D5B2", "#74C69D", "#FFE066"),
+        "kitchen": ("#FFF3D6", "#F8EDEB", "#E8C5A5", "#FFD166"),
+        "playground": ("#BDE0FE", "#A7E8BD", "#80ED99", "#FFCA3A"),
+        "classroom": ("#FFE8D6", "#DDB892", "#B08968", "#4CC9F0"),
+        "night_sky": ("#2B2D42", "#3D405B", "#264653", "#FFE66D"),
+        "playroom": ("#FDF0D5", "#CDEAC0", "#B5E2FA", "#FFADAD"),
+        "festive_courtyard": ("#3C2A4D", "#5E4378", "#48335E", "#FFD166"),
+    }
+    sky, hill1, hill2, orb = palettes.get(bg_id, ("#CBEFFF", "#95D5B2", "#74C69D", "#FFE066"))
+
+    img = Image.new("RGB", (width, height), sky)
+    draw = ImageDraw.Draw(img)
+
+    # Sun/moon orb
+    orb_x = int(width * 0.78)
+    orb_y = int(height * 0.16)
+    orb_r = int(width * 0.10)
+    draw.ellipse(
+        [(orb_x - orb_r, orb_y - orb_r), (orb_x + orb_r, orb_y + orb_r)],
+        fill=orb,
+        outline=OUTLINE,
+        width=4,
+    )
+
+    if bg_id in {"night_sky", "festive_courtyard"}:
+        for sx, sy in [(110, 220), (260, 150), (420, 260), (610, 390), (180, 440)]:
+            _draw_star(draw, sx, sy, 18, 8, fill="#FFE66D", width=2)
+    else:
+        clouds = [(int(width * 0.28), int(height * 0.24)), (int(width * 0.56), int(height * 0.18))]
+        for cx, cy in clouds:
+            draw.ellipse(
+                [(cx - 64, cy - 28), (cx + 64, cy + 32)],
+                fill="#FFFFFF",
+                outline=OUTLINE,
+                width=3,
+            )
+
+    if bg_id in {"kitchen", "classroom", "playroom"}:
+        # Cozy interior wall + floor band
+        floor_y = int(height * 0.62)
+        draw.rectangle([(0, floor_y), (width, height)], fill=hill1, outline=OUTLINE, width=4)
+        draw.rectangle(
+            [(60, int(height * 0.26)), (int(width * 0.44), int(height * 0.48))],
+            fill="#FFFDF7",
+            outline=OUTLINE,
+            width=4,
+        )
+    else:
+        draw.ellipse(
+            [(-150, int(height * 0.62)), (int(width * 0.88), int(height * 1.15))],
+            fill=hill1,
+            outline=OUTLINE,
+            width=5,
+        )
+        draw.ellipse(
+            [(int(width * 0.18), int(height * 0.68)), (width + 180, int(height * 1.18))],
+            fill=hill2,
+            outline=OUTLINE,
+            width=5,
+        )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(output_path, format="PNG", optimize=True)
+    return output_path
 
 
 class MockImageProvider(ImageProvider):

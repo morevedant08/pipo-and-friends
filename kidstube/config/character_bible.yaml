@@ -23,6 +23,7 @@ characters:
       tone: "bright, warm, youthful, upbeat"
       pitch_hz: 310
       speaking_rate_wpm: 140
+      kokoro_voice: "am_puck"
     catchphrase: "Ooh, let's find out!"
     behaviour_represented: "Curiosity, kindness, inclusion, and asking questions"
     palette:
@@ -42,6 +43,7 @@ characters:
       tone: "gentle, clear, expressive, friendly"
       pitch_hz: 350
       speaking_rate_wpm: 135
+      kokoro_voice: "af_heart"
     catchphrase: "Fun fact time!"
     behaviour_represented: "Love of learning, patience, and explaining things simply"
     palette:
@@ -61,6 +63,7 @@ characters:
       tone: "warm, bubbly, slightly deeper soft voice"
       pitch_hz: 215
       speaking_rate_wpm: 125
+      kokoro_voice: "am_fenrir"
     catchphrase: "Oopsie! Let's help!"
     behaviour_represented: "Gentleness, empathy, helping others, and bouncing back from clumsy mistakes"
     palette:
@@ -80,6 +83,7 @@ characters:
       tone: "playfully gruff, dramatic cartoon grumble, comical"
       pitch_hz: 245
       speaking_rate_wpm: 132
+      kokoro_voice: "am_onyx"
     catchphrase: "Mine!"
     behaviour_represented: "Learning to share, turn-taking, and noticing how sharing makes playtime better"
     palette:
@@ -99,6 +103,7 @@ characters:
       tone: "bouncy, giggly, quick-witted, playful"
       pitch_hz: 335
       speaking_rate_wpm: 145
+      kokoro_voice: "af_bella"
     catchphrase: "Wasn't me... okay, it was me!"
     behaviour_represented: "Honesty, owning up to small mistakes, and apologising sincerely"
     palette:
@@ -118,6 +123,7 @@ characters:
       tone: "cheerful, expressive, wise storybook narrator"
       pitch_hz: 260
       speaking_rate_wpm: 130
+      kokoro_voice: "bm_george"
     catchphrase: "Hoo-hoo! Can you guess?"
     behaviour_represented: "Active listening, curiosity, and joyful learning"
     palette:

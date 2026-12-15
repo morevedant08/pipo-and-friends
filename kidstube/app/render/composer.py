@@ -1,0 +1,434 @@
+"""SceneComposer: assembles 1080x1920 scenes strictly from approved library assets."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageOps
+
+from app.core.config import ConfigBundle
+from app.core.logging import get_logger
+from app.providers.mock_image import OUTLINE, load_storybook_font
+from app.schemas.config import CharacterProfile
+from app.schemas.pipeline import AssetManifest, AssetRecord, SceneLine, ScriptDraft, VisualAsset
+from app.visuals.assets import assert_approved_assets_available
+
+logger = get_logger(__name__)
+
+_POSE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "naughty_grin",
+        (
+            "mine!",
+            "wasn't me",
+            "grumpy",
+            "frown",
+            "sneak",
+            "mischief",
+            "smirk",
+            "crossed",
+            "cheeky",
+        ),
+    ),
+    ("surprised", ("whoa", "oopsie", "surpris", "amazed", "gasp", "wide eyes", "what?!")),
+    ("sad", ("sorry", "apolog", "sad", "worry", "worried", "shiver", "droop", "tangled")),
+    ("walking", ("walk", "hop", "run", "step", "tiptoe", "skip", "march", "twirl")),
+    ("happy", ("happy", "smile", "cheer", "laugh", "giggl", "hooray", "joy", "celebrat", "wave")),
+    ("talking", ("fact", "explain", "guess", "question", "tell", "say", "look", "count")),
+]
+
+
+@dataclass(frozen=True)
+class CharacterPlacement:
+    """Layout parameters for placing a character sprite onto a scene canvas."""
+
+    character_id: str
+    pose: str
+    asset_path: Path
+    cx_ratio: float
+    bottom_y_ratio: float
+    max_height_ratio: float
+    flip_horizontal: bool = False
+
+
+def infer_pose_for_scene(scene: SceneLine) -> str:
+    """Infer an expressive pose id from scene dialogue, action hint, and visual prompt."""
+    haystack = f"{scene.line} {scene.action_hint} {scene.visual_prompt}".lower()
+    for pose_id, keywords in _POSE_KEYWORDS:
+        if any(kw in haystack for kw in keywords):
+            return pose_id
+    return "talking"
+
+
+def _fit_character_sprite(
+    sprite: Image.Image,
+    target_max_w: int,
+    target_max_h: int,
+    flip_horizontal: bool = False,
+) -> Image.Image:
+    rgba = sprite.convert("RGBA")
+    if flip_horizontal:
+        rgba = ImageOps.mirror(rgba)
+    scale = min(target_max_w / max(rgba.width, 1), target_max_h / max(rgba.height, 1))
+    new_w = max(1, int(round(rgba.width * scale)))
+    new_h = max(1, int(round(rgba.height * scale)))
+    return rgba.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+
+def _fit_background(bg: Image.Image, width: int, height: int) -> Image.Image:
+    """Resize and center-crop a background image cleanly to `width x height`."""
+    rgb = bg.convert("RGB")
+    if rgb.size == (width, height):
+        return rgb
+    scale = max(width / max(rgb.width, 1), height / max(rgb.height, 1))
+    resized_w = max(width, int(round(rgb.width * scale)))
+    resized_h = max(height, int(round(rgb.height * scale)))
+    resized = rgb.resize((resized_w, resized_h), Image.Resampling.LANCZOS)
+    left = (resized_w - width) // 2
+    top = (resized_h - height) // 2
+    return resized.crop((left, top, left + width, top + height))
+
+
+class SceneComposer:
+    """Composes 9:16 scene & title PNGs using ONLY approved library assets."""
+
+    def __init__(
+        self,
+        config: ConfigBundle,
+        manifest: AssetManifest,
+        assets_dir: Path,
+    ) -> None:
+        self._config = config
+        self._assets_dir = assets_dir.expanduser().resolve()
+
+        # Strictly index ONLY approved assets that physically exist on disk
+        self._approved_backgrounds: dict[str, AssetRecord] = {}
+        self._approved_characters: dict[str, dict[str, AssetRecord]] = {}
+
+        for rec in manifest.assets:
+            if rec.status != "approved":
+                continue
+            full_path = self._assets_dir / rec.relative_path
+            if not full_path.exists():
+                continue
+            if rec.kind == "background":
+                self._approved_backgrounds[rec.name] = rec
+            elif rec.kind == "character" and rec.character_id and rec.pose:
+                self._approved_characters.setdefault(rec.character_id, {})[rec.pose] = rec
+
+        if not self._approved_backgrounds:
+            raise RuntimeError(
+                "SceneComposer requires at least one approved background asset. "
+                "Pending or rejected backgrounds cannot be used."
+            )
+        if not self._approved_characters:
+            raise RuntimeError(
+                "SceneComposer requires at least one approved character asset. "
+                "Pending or rejected character assets cannot be used."
+            )
+
+    @classmethod
+    def from_assets_dir(
+        cls, config: ConfigBundle, assets_dir: Path | None = None
+    ) -> SceneComposer:
+        resolved = (assets_dir or config.assets_dir).expanduser().resolve()
+        manifest = assert_approved_assets_available(config, assets_dir=resolved)
+        return cls(config=config, manifest=manifest, assets_dir=resolved)
+
+    def _select_background(self, text_hint: str, fallback_index: int) -> AssetRecord:
+        lowered = text_hint.lower()
+        best_bg_id: str | None = None
+        best_score = 0
+
+        for bg_spec in self._config.assets.backgrounds:
+            if bg_spec.id not in self._approved_backgrounds:
+                continue
+            score = sum(1 for kw in bg_spec.keywords if kw.lower() in lowered)
+            if bg_spec.id.replace("_", " ") in lowered:
+                score += 2
+            if score > best_score:
+                best_score = score
+                best_bg_id = bg_spec.id
+
+        if best_bg_id is not None:
+            return self._approved_backgrounds[best_bg_id]
+
+        ordered = sorted(self._approved_backgrounds.values(), key=lambda r: r.name)
+        return ordered[fallback_index % len(ordered)]
+
+    def _select_character_pose(self, char_id: str, desired_pose: str) -> AssetRecord:
+        poses = self._approved_characters.get(char_id)
+        if not poses:
+            raise RuntimeError(
+                f"No approved assets found for character '{char_id}'. "
+                "Approve at least one pose in /assets before composing."
+            )
+        if desired_pose in poses:
+            return poses[desired_pose]
+        for fallback_pose in ("talking", "happy", "walking", "surprised", "sad", "naughty_grin"):
+            if fallback_pose in poses:
+                return poses[fallback_pose]
+        first_key = sorted(poses)[0]
+        return poses[first_key]
+
+    def _detect_secondary_character(
+        self,
+        scene: SceneLine,
+        primary_id: str,
+    ) -> str | None:
+        haystack = f"{scene.visual_prompt} {scene.line}".lower()
+        for char in self._config.character_bible.characters:
+            if char.id == primary_id or char.id not in self._approved_characters:
+                continue
+            if char.name.lower() in haystack:
+                return char.id
+        return None
+
+    def compose_scene(
+        self,
+        scene: SceneLine,
+        script_title: str,
+        output_path: Path,
+        width: int = 1080,
+        height: int = 1920,
+    ) -> VisualAsset:
+        """Compose a single 1080x1920 scene keeping top badge and bottom caption areas clear."""
+        bg_rec = self._select_background(
+            f"{scene.visual_prompt} {scene.action_hint} {script_title}",
+            fallback_index=max(0, scene.scene_number - 1),
+        )
+        bg_img = Image.open(self._assets_dir / bg_rec.relative_path)
+        canvas = _fit_background(bg_img, width=width, height=height).convert("RGBA")
+
+        desired_pose = infer_pose_for_scene(scene)
+        primary_rec = self._select_character_pose(scene.speaker_id, desired_pose)
+        secondary_id = self._detect_secondary_character(scene, primary_id=scene.speaker_id)
+
+        placements: list[CharacterPlacement] = []
+        if secondary_id is None:
+            placements.append(
+                CharacterPlacement(
+                    character_id=scene.speaker_id,
+                    pose=primary_rec.pose or desired_pose,
+                    asset_path=self._assets_dir / primary_rec.relative_path,
+                    cx_ratio=0.50,
+                    bottom_y_ratio=0.68,
+                    max_height_ratio=0.45,
+                    flip_horizontal=(scene.scene_number % 2 == 0 and desired_pose == "walking"),
+                )
+            )
+        else:
+            sec_rec = self._select_character_pose(secondary_id, "happy")
+            placements.append(
+                CharacterPlacement(
+                    character_id=scene.speaker_id,
+                    pose=primary_rec.pose or desired_pose,
+                    asset_path=self._assets_dir / primary_rec.relative_path,
+                    cx_ratio=0.33,
+                    bottom_y_ratio=0.68,
+                    max_height_ratio=0.42,
+                    flip_horizontal=False,
+                )
+            )
+            placements.append(
+                CharacterPlacement(
+                    character_id=secondary_id,
+                    pose=sec_rec.pose or "happy",
+                    asset_path=self._assets_dir / sec_rec.relative_path,
+                    cx_ratio=0.71,
+                    bottom_y_ratio=0.67,
+                    max_height_ratio=0.35,
+                    flip_horizontal=True,
+                )
+            )
+
+        # Keep bottom caption band (y >= 0.72 * height) clear for burned-in Pillow captions
+        caption_safe_top = int(height * 0.70)
+        for placement in placements:
+            sprite = Image.open(placement.asset_path)
+            max_w = int(width * (0.72 if len(placements) == 1 else 0.48))
+            max_h = int(height * placement.max_height_ratio)
+            fitted = _fit_character_sprite(
+                sprite,
+                target_max_w=max_w,
+                target_max_h=max_h,
+                flip_horizontal=placement.flip_horizontal,
+            )
+            paste_x = int(width * placement.cx_ratio) - fitted.width // 2
+            paste_x = max(20, min(width - fitted.width - 20, paste_x))
+            paste_y = min(int(height * placement.bottom_y_ratio), caption_safe_top) - fitted.height
+            paste_y = max(195, paste_y)
+            canvas.alpha_composite(fitted, dest=(paste_x, paste_y))
+
+        # Top speaker badge (cleanly above stage)
+        draw = ImageDraw.Draw(canvas)
+        speaker = self._config.character_bible.get_character(scene.speaker_id)
+        badge_font = load_storybook_font(42)
+        draw.rounded_rectangle(
+            [(70, 75), (width - 70, 170)],
+            radius=36,
+            fill="#FFFFFF",
+            outline=OUTLINE,
+            width=5,
+        )
+        draw.text(
+            (width // 2, 122),
+            f"{self._config.character_bible.channel_name}  •  {speaker.name}",
+            fill=OUTLINE,
+            font=badge_font,
+            anchor="mm",
+        )
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        canvas.convert("RGB").save(output_path, format="PNG")
+
+        char_ids = [p.character_id for p in placements]
+        return VisualAsset(
+            scene_number=scene.scene_number,
+            image_path=str(output_path),
+            prompt_used=f"{scene.visual_prompt} [composed: bg={bg_rec.name}, chars={char_ids}]",
+            character_ids=char_ids,
+            motion_effect=scene.motion_effect,
+            provider_name="scene_composer",
+        )
+
+    def compose_title_card(
+        self,
+        script: ScriptDraft,
+        characters: list[CharacterProfile],
+        output_path: Path,
+        width: int = 1080,
+        height: int = 1920,
+    ) -> VisualAsset:
+        """Compose a 9:16 title/thumbnail card from approved background and character assets."""
+        bg_rec = self._select_background(
+            f"{script.title} {script.description}",
+            fallback_index=0,
+        )
+        canvas = _fit_background(
+            Image.open(self._assets_dir / bg_rec.relative_path), width=width, height=height
+        ).convert("RGBA")
+
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle(
+            [(65, 95), (width - 65, 430)],
+            radius=48,
+            fill="#FFFFFF",
+            outline=OUTLINE,
+            width=7,
+        )
+        brand_font = load_storybook_font(42)
+        title_font = load_storybook_font(50)
+        draw.text(
+            (width // 2, 165),
+            self._config.character_bible.channel_name.upper(),
+            fill="#2A9D8F",
+            font=brand_font,
+            anchor="mm",
+        )
+
+        lines: list[str] = []
+        current: list[str] = []
+        for word in script.title.split():
+            trial = " ".join([*current, word])
+            if len(trial) <= 26:
+                current.append(word)
+            else:
+                if current:
+                    lines.append(" ".join(current))
+                current = [word]
+        if current:
+            lines.append(" ".join(current))
+
+        y_start = 250 if len(lines) <= 2 else 230
+        for idx, line in enumerate(lines[:3]):
+            draw.text(
+                (width // 2, y_start + idx * 66), line, fill=OUTLINE, font=title_font, anchor="mm"
+            )
+
+        approved_featured = [c for c in characters if c.id in self._approved_characters][:3]
+        if not approved_featured:
+            first_cid = sorted(self._approved_characters)[0]
+            approved_featured = [self._config.character_bible.get_character(first_cid)]
+
+        if len(approved_featured) == 1:
+            slots = [(0.50, 0.84, 0.44, False)]
+        elif len(approved_featured) == 2:
+            slots = [(0.30, 0.83, 0.36, False), (0.70, 0.83, 0.36, True)]
+        else:
+            slots = [
+                (0.22, 0.86, 0.31, False),
+                (0.78, 0.86, 0.31, True),
+                (0.50, 0.78, 0.35, False),
+            ]
+
+        for char, (cx_ratio, bot_ratio, h_ratio, flip) in zip(
+            approved_featured, slots, strict=False
+        ):
+            rec = self._select_character_pose(char.id, "happy")
+            fitted = _fit_character_sprite(
+                Image.open(self._assets_dir / rec.relative_path),
+                target_max_w=int(width * 0.45),
+                target_max_h=int(height * h_ratio),
+                flip_horizontal=flip,
+            )
+            px = max(16, min(width - fitted.width - 16, int(width * cx_ratio) - fitted.width // 2))
+            py = max(450, int(height * bot_ratio) - fitted.height)
+            canvas.alpha_composite(fitted, dest=(px, py))
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        canvas.convert("RGB").save(output_path, format="PNG")
+        return VisualAsset(
+            scene_number=0,
+            image_path=str(output_path),
+            prompt_used=(
+                f"Title card for '{script.title}' [composed: bg={bg_rec.name}, "
+                f"chars={[c.id for c in approved_featured]}]; "
+                f"{self._config.character_bible.art_style.prompt_suffix}"
+            ),
+            character_ids=[c.id for c in approved_featured],
+            motion_effect="zoom_in",
+            provider_name="scene_composer",
+        )
+
+    def compose_script(
+        self,
+        script: ScriptDraft,
+        output_dir: Path,
+        width: int = 1080,
+        height: int = 1920,
+    ) -> tuple[VisualAsset, list[VisualAsset]]:
+        """Compose title card (scene 0) and all script scenes into `output_dir/images`."""
+        images_dir = output_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+
+        featured_chars = [
+            self._config.character_bible.get_character(cid)
+            for cid in script.characters_used[:3]
+        ]
+        title_asset = self.compose_title_card(
+            script=script,
+            characters=featured_chars,
+            output_path=images_dir / "scene_00_title.png",
+            width=width,
+            height=height,
+        )
+
+        scene_assets: list[VisualAsset] = []
+        for scene in script.scenes:
+            asset = self.compose_scene(
+                scene=scene,
+                script_title=script.title,
+                output_path=images_dir / f"scene_{scene.scene_number:02d}.png",
+                width=width,
+                height=height,
+            )
+            scene_assets.append(asset)
+
+        logger.info(
+            "SceneComposer built title + %d scene frames from approved assets in %s",
+            len(scene_assets),
+            self._assets_dir,
+        )
+        return title_asset, scene_assets

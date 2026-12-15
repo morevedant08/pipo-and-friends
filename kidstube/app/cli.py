@@ -18,6 +18,13 @@ from app.publish.kaggle_fetch import fetch_kaggle_batch
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
 from app.scripts.eval import format_eval_report, run_script_evaluation
+from app.visuals.assets import (
+    approve_asset,
+    build_asset_library,
+    list_asset_records,
+    regenerate_asset,
+    reject_asset,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -134,6 +141,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to write the JSON evaluation report",
     )
+
+    assets_build = sub.add_parser(
+        "build-assets",
+        help="Generate character pose cutouts and backgrounds into assets/ (status=pending)",
+    )
+    assets_build.add_argument(
+        "--out",
+        default=None,
+        help="Optional output directory (defaults to config storage.assets_dir)",
+    )
+    assets_build.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Generate only missing or rejected assets, preserving existing ones",
+    )
+    assets_build.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Base seed override for deterministic generation",
+    )
+    assets_build.add_argument(
+        "--mock",
+        action="store_true",
+        help="Force Pillow mock asset library generation without GPU/models",
+    )
+    assets_build.add_argument(
+        "--asset-id",
+        default=None,
+        help="Regenerate a single asset by asset_id (e.g. pipo__happy or bg__garden)",
+    )
+
+    assets_cmd = sub.add_parser(
+        "assets",
+        help="Inspect, approve, or reject curated assets in assets/manifest.json",
+    )
+    assets_cmd.add_argument("--list", action="store_true", help="List assets as JSON")
+    assets_cmd.add_argument("--status", default=None, help="Filter --list by status")
+    assets_cmd.add_argument("--approve", default=None, help="Approve asset_id")
+    assets_cmd.add_argument("--reject", default=None, help="Reject asset_id")
+    assets_cmd.add_argument("--notes", default="", help="Optional review notes")
     return parser
 
 
@@ -259,6 +307,41 @@ def main(argv: list[str] | None = None) -> int:
             print(report.model_dump_json(indent=2))
         else:
             print(format_eval_report(report))
+        return 0
+
+    if args.command == "build-assets":
+        target_dir = Path(args.out) if args.out else None
+        if args.asset_id:
+            regen_res = regenerate_asset(
+                config=config,
+                asset_id=args.asset_id,
+                assets_dir=target_dir,
+                seed=args.seed,
+                force_mock=args.mock,
+            )
+            print(json.dumps(regen_res.model_dump(), indent=2))
+            return 0
+        asset_summary = build_asset_library(
+            config=config,
+            assets_dir=target_dir,
+            only_missing=args.only_missing,
+            base_seed=args.seed,
+            force_mock=args.mock,
+        )
+        print(json.dumps(asset_summary.model_dump(), indent=2))
+        return 0
+
+    if args.command == "assets":
+        if args.approve:
+            dec_res = approve_asset(config.assets_dir, args.approve, notes=args.notes)
+            print(json.dumps(dec_res.model_dump(), indent=2))
+            return 0
+        if args.reject:
+            dec_res = reject_asset(config.assets_dir, args.reject, notes=args.notes)
+            print(json.dumps(dec_res.model_dump(), indent=2))
+            return 0
+        records = list_asset_records(config.assets_dir, status_filter=args.status)
+        print(json.dumps(records, indent=2))
         return 0
 
     parser.print_help()

@@ -18,6 +18,10 @@ from app.db.models import Upload
 from app.pipeline.batch import run_batch_pipeline
 from app.providers.base import YouTubeProvider
 from app.providers.factory import build_providers
+from app.providers.flux_image import Flux2KleinImageProvider
+from app.providers.kokoro_tts import KokoroTTSProvider
+from app.providers.local_hf_llm import LocalHF4BitLLMProvider
+from app.providers.mock_youtube import MockYouTubeProvider
 from app.publish.kaggle_fetch import fetch_kaggle_batch
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
@@ -76,8 +80,18 @@ def test_settings_kaggle_yaml_selects_real_providers() -> None:
     assert kaggle_cfg.settings.kaggle.tts_model_id == "hexgrad/Kokoro-82M"
     assert kaggle_cfg.settings.kaggle.image_model_id == "black-forest-labs/FLUX.2-klein-4B"
 
+    registry = build_providers(kaggle_cfg)
+    assert isinstance(registry.llm, LocalHF4BitLLMProvider)
+    assert isinstance(registry.tts, KokoroTTSProvider)
+    assert isinstance(registry.image, Flux2KleinImageProvider)
+    assert isinstance(registry.youtube, MockYouTubeProvider)
+
+    yt_real_cfg = load_config(
+        root_dir=PACKAGE_ROOT,
+        env_settings=EnvSettings(_env_file=None, youtube_provider="youtube_oauth"),  # type: ignore[call-arg]
+    )
     with pytest.raises(NotImplementedError):
-        build_providers(kaggle_cfg)
+        build_providers(yt_real_cfg)
 
 
 def test_resumable_batch_writes_mp4_metadata_and_resumes(
@@ -90,6 +104,10 @@ def test_resumable_batch_writes_mp4_metadata_and_resumes(
     assert first.resumed_skipped == 0
     assert first.total_completed == 2
     assert Path(first.checkpoint_path).exists()
+    assert first.stage_timings_sec["total_script_sec"] >= 0.0
+    assert first.stage_timings_sec["total_voice_sec"] >= 0.0
+    assert first.stage_timings_sec["total_compose_sec"] >= 0.0
+    assert first.stage_timings_sec["total_render_sec"] > 0.0
 
     for item in first.items:
         assert Path(item.video_path).exists()
@@ -100,6 +118,7 @@ def test_resumable_batch_writes_mp4_metadata_and_resumes(
         assert meta.privacy_status == "private"
         assert meta.self_declared_made_for_kids is True
         assert meta.width == 1080 and meta.height == 1920
+        assert "render_sec" in meta.stage_timings
 
     # Immediate re-run resumes cleanly and skips both completed items
     second = run_batch_pipeline(config=test_config, session=db_session, n=2, out_dir=out_dir)
@@ -214,6 +233,8 @@ def test_kaggle_script_and_notebook_valid() -> None:
     assert "FLUX.2-klein-4B" in script_src
     assert "/kaggle/working" in script_src
     assert "batch" in script_src
+    assert "MODE" in script_src
+    assert "HF_TOKEN" in script_src
 
     nb_data = json.loads(nb_path.read_text(encoding="utf-8"))
     assert nb_data["nbformat"] == 4

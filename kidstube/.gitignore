@@ -15,11 +15,18 @@ dist/
 *.json
 !config/*.json
 !tests/**/*.json
+!assets/manifest.json
 data/
 artifacts/
 logs/
 *.db
 *.sqlite3
+
+# Assets: track approved PNGs + manifest.json, ignore raw/pending/rejected outputs
+assets/raw/
+assets/pending/
+assets/rejected/
+assets/**/*.tmp
 
 # OS
 .DS_Store

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from app.core.config import ConfigBundle
 from app.providers.base import ImageProvider, LLMProvider, TTSProvider, YouTubeProvider
+from app.providers.flux_image import Flux2KleinImageProvider
+from app.providers.kokoro_tts import KokoroTTSProvider
 from app.providers.local_hf_llm import LocalHF4BitLLMProvider
 from app.providers.mock_image import MockImageProvider
 from app.providers.mock_llm import MockLLMProvider
@@ -24,7 +26,7 @@ class ProviderRegistry:
 
 
 def build_providers(config: ConfigBundle) -> ProviderRegistry:
-    """Instantiate configured providers (mock and Phase 2 local_hf_4bit LLM)."""
+    """Instantiate configured providers (mock, Phase 2 LLM, and Phase 3 TTS/Image)."""
     llm_name = config.effective_llm_provider.lower()
     tts_name = config.effective_tts_provider.lower()
     image_name = config.effective_image_provider.lower()
@@ -40,28 +42,41 @@ def build_providers(config: ConfigBundle) -> ProviderRegistry:
         )
     else:
         raise NotImplementedError(
-            f"LLM provider '{llm_name}' is not supported. "
-            "Use 'mock' or 'local_hf_4bit'."
+            f"LLM provider '{llm_name}' is not supported. Use 'mock' or 'local_hf_4bit'."
         )
-    if tts_name != "mock":
+
+    if tts_name == "mock":
+        tts_provider: TTSProvider = MockTTSProvider()
+    elif tts_name == "kokoro":
+        tts_provider = KokoroTTSProvider(
+            model_id=config.settings.kaggle.tts_model_id,
+            languages=config.languages,
+        )
+    else:
         raise NotImplementedError(
-            f"TTS provider '{tts_name}' is not active in Phase 2 (scheduled for Phase 3). "
-            "Set providers.tts: mock in settings.yaml or TTS_PROVIDER=mock."
+            f"TTS provider '{tts_name}' is not supported. Use 'mock' or 'kokoro'."
         )
-    if image_name != "mock":
+
+    if image_name == "mock":
+        image_provider: ImageProvider = MockImageProvider()
+    elif image_name == "flux2_klein":
+        image_provider = Flux2KleinImageProvider(
+            model_id=config.settings.kaggle.image_model_id,
+        )
+    else:
         raise NotImplementedError(
-            f"Image provider '{image_name}' is not active in Phase 2 (scheduled for Phase 3). "
-            "Set providers.image: mock in settings.yaml or IMAGE_PROVIDER=mock."
+            f"Image provider '{image_name}' is not supported. Use 'mock' or 'flux2_klein'."
         )
+
     if yt_name != "mock":
         raise NotImplementedError(
-            f"YouTube provider '{yt_name}' is not active in Phase 2 (scheduled for Phase 4). "
+            f"YouTube provider '{yt_name}' is not active in Phase 3 (scheduled for Phase 4). "
             "Set providers.youtube: mock in settings.yaml or YOUTUBE_PROVIDER=mock."
         )
 
     return ProviderRegistry(
         llm=llm_provider,
-        tts=MockTTSProvider(),
-        image=MockImageProvider(),
+        tts=tts_provider,
+        image=image_provider,
         youtube=MockYouTubeProvider(),
     )

@@ -27,7 +27,11 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
   - The **Mac** stays lightly loaded and only runs development with mock providers, the local review queue (`review`), fetching (`fetch`), and YouTube uploads (`publish`).
   - Heavy AI and media work (**LLM, TTS, visual asset generation, and FFmpeg rendering**) runs in a **Kaggle GPU notebook** (`kidstube/kaggle/`).
 - **Mockable provider architecture:** Every provider (`llm`, `tts`, `image`, `youtube`) stays mockable; real providers are selected via `config/settings.yaml` (or preset files such as `config/settings.kaggle.yaml`).
-  > **Implementation status note:** Real LLM provider **`local_hf_4bit`** (`app/providers/local_hf_llm.py`, optional `[kaggle]` extra with lazy imports) is **implemented** as of Phase 2. Real Phase 3 providers **`kokoro`** and **`flux2_klein`** are **NOT implemented yet** and still raise `NotImplementedError` in `app/providers/factory.py`.
+  > **Implementation status note:** Real providers **`local_hf_4bit`** (Phase 2), **`kokoro`** (Phase 3), and **`flux2_klein`** (Phase 3) are **implemented** (optional `[kaggle]` extra, lazily imported). Real YouTube OAuth upload (`youtube_oauth`) is **NOT implemented yet** (Phase 4).
+- **Explicit two-stage asset & batch workflow:**
+  1. **Kaggle (`MODE=assets`)**: Run `build-assets` on GPU to generate pending character cutouts + backgrounds into `/kaggle/working/kidstube_assets/`.
+  2. **Mac (`fetch` + `/assets` + `git push`)**: Download outputs with `kidstube fetch`, approve/reject/regenerate at `/assets`, and commit approved `assets/` (`assets/raw/`, `assets/pending/`, and `assets/rejected/` stay gitignored).
+  3. **Kaggle (`MODE=batch`)**: Fails early if approved assets are missing; runs scripts, Kokoro TTS, `SceneComposer`, and FFmpeg render into `/kaggle/working/kidstube_batch/`.
 - **Safety & upload defaults:** Uploads default to `private` and `self_declared_made_for_kids: true`, with the human `review_required` queue always kept on.
 - **100% original content & characters:** All stories, scripts, visuals, and cast (e.g., Pipo, Luna, Bobo, Grumpo, Trixy, Professor Hoot) are original; no existing third-party IP.
 - **Real content variety:** Content must have genuine variety across topics, hooks, formats, scenes, and lessons (not repetitive templates) to comply with YouTube's rules against repetitive/inauthentic content.
@@ -41,8 +45,8 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
 | **Phase 1** | Core project skeleton, config/character bible, SQLite ORM & Alembic schema, mock providers, safety checker, FFmpeg renderer, FastAPI + CLI | **Done** |
 | **Compute Split** | Resumable `batch` CLI, `fetch`, `review` queue (UI + CLI), `publish` guardrails, and Kaggle GPU notebook/script (`kidstube/kaggle/`) | **Done** |
 | **Phase 2** | Real LLM provider (`local_hf_4bit`), externalized prompt templates, validation + 3-attempt retries, variety guard, and rule + LLM/frame safety checks | **Done** |
-| **Phase 3** | Kokoro TTS (`kokoro`), FLUX.2 Klein assets (`flux2_klein`), and asset-library scene composition | **Next** |
-| **Phase 4** | Real YouTube OAuth upload (`youtube_oauth`) | **Planned** |
+| **Phase 3** | Kokoro TTS (`kokoro`), FLUX.2 Klein assets (`flux2_klein`), border colour-key + `rembg` (`u2net`) cutout, curated `/assets` UI, `SceneComposer`, and Kaggle `MODE=assets`/`MODE=batch` split | **Done** |
+| **Phase 4** | Real YouTube OAuth upload (`youtube_oauth`) | **Next** |
 | **Phase 5** | Trend engine | **Planned** |
 | **Phase 6** | Analytics ingestion + bandit optimizer | **Planned** |
 | **Phase 7** | Multilingual support, batch scaling, and dashboard | **Planned** |

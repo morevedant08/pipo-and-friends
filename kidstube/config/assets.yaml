@@ -1,0 +1,47 @@
+# Character poses and storybook backgrounds generated into the curated asset library.
+
+max_character_dim: 768
+background_width: 720
+background_height: 1280
+generation_width: 768
+generation_height: 768
+bg_generation_width: 720
+bg_generation_height: 1280
+base_seed: 4200
+
+character_poses:
+  - id: "happy"
+    prompt_hint: "cheerful bright smile, open joyful arms, standing full body"
+  - id: "sad"
+    prompt_hint: "cute gentle droopy ears and sweet worried pout, mild comforting storybook mood"
+  - id: "surprised"
+    prompt_hint: "big amazed round eyes and cute open O-mouth, playful surprise gesture"
+  - id: "talking"
+    prompt_hint: "friendly animated explaining expression, one paw raised warmly"
+  - id: "walking"
+    prompt_hint: "playful mid-step walking pose facing sideways, cheerful bounce"
+  - id: "naughty_grin"
+    prompt_hint: "cheeky playful grin with hands behind back, lighthearted cute mischief"
+
+backgrounds:
+  - id: "garden"
+    prompt: "Sunny pastel wildflower garden meadow, soft rolling green hills, bright blue sky with fluffy white clouds, cozy daisies, no characters"
+    keywords: ["garden", "meadow", "flower", "daisy", "seed", "butterfly", "hill", "spring", "earth", "tree", "park"]
+  - id: "kitchen"
+    prompt: "Warm sunlit storybook kitchen interior, pastel wooden counter, colorful mixing bowls, bright window, cozy cheerful home setting, no characters"
+    keywords: ["kitchen", "cookie", "bakery", "flour", "bread", "apple", "snack", "sink", "soap", "bowl", "cup"]
+  - id: "playground"
+    prompt: "Bright cheerful neighbourhood playground with yellow slide, swings, soft green grass, sunny blue sky, fluffy clouds, no characters"
+    keywords: ["playground", "slide", "swing", "outdoor", "picnic", "park", "race", "ball"]
+  - id: "classroom"
+    prompt: "Cozy sunny treehouse storybook classroom with small wooden easel, colorful chalkboard, neat toy shelves, warm daylight, no characters"
+    keywords: ["classroom", "chalkboard", "quiz", "desk", "easel", "school", "book", "learn"]
+  - id: "night_sky"
+    prompt: "Gentle twilight pastel purple-blue night sky above soft grassy hill, twinkling gold stars and friendly crescent moon, calm warm mood, no characters"
+    keywords: ["night", "star", "twinkle", "moon", "bat", "bedtime", "sleep", "dream", "twilight", "lantern"]
+  - id: "playroom"
+    prompt: "Bright cozy storybook playroom with soft rainbow rug, colorful wooden toy blocks, tidy toy shelves, sunny window, no characters"
+    keywords: ["playroom", "block", "tower", "toy", "rug", "castle", "paint", "brush", "mural", "bedroom"]
+  - id: "festive_courtyard"
+    prompt: "Warm festive garden courtyard strung with glowing yellow and coral paper lanterns, colourful confetti stars, twilight glow, no characters"
+    keywords: ["festival", "lantern", "celebrat", "winter", "snow", "scarf", "holiday", "rainbow"]

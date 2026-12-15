@@ -10,6 +10,7 @@ import yaml
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.config import (
+    AssetsConfig,
     BlocklistConfig,
     CharacterBible,
     FestivalsCatalog,
@@ -72,6 +73,7 @@ class ConfigBundle:
     languages: LanguagesCatalog
     festivals: FestivalsCatalog
     blocklist: BlocklistConfig
+    assets: AssetsConfig
 
     @property
     def artifacts_dir(self) -> Path:
@@ -81,6 +83,11 @@ class ConfigBundle:
     @property
     def data_dir(self) -> Path:
         raw = Path(self.settings.storage.data_dir)
+        return raw if raw.is_absolute() else (self.root_dir / raw)
+
+    @property
+    def assets_dir(self) -> Path:
+        raw = Path(self.settings.storage.assets_dir)
         return raw if raw.is_absolute() else (self.root_dir / raw)
 
     @property
@@ -146,6 +153,14 @@ def load_config(
         if blocklist_path.exists()
         else BlocklistConfig()
     )
+    assets_path = resolved_config_dir / "assets.yaml"
+    if not assets_path.exists():
+        assets_path = PACKAGE_ROOT / "config" / "assets.yaml"
+    assets = (
+        AssetsConfig.model_validate(_read_yaml(assets_path))
+        if assets_path.exists()
+        else AssetsConfig()
+    )
 
     return ConfigBundle(
         root_dir=resolved_root,
@@ -157,4 +172,5 @@ def load_config(
         languages=languages,
         festivals=festivals,
         blocklist=blocklist,
+        assets=assets,
     )
