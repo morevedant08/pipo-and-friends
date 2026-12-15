@@ -40,6 +40,9 @@ source .venv/bin/activate
 # Install kidstube and dev tools (Mac stays light; heavy ML libs are excluded)
 pip install -e ".[dev]"
 
+# Optional on Mac: install Kaggle CLI tooling (`kaggle` + `six`) for push/status/fetch
+# pip install -e ".[tools]"
+
 # On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, kokoro, diffusers, rembg)
 # pip install -e ".[kaggle]"
 
@@ -62,13 +65,14 @@ python -m app.cli run-mock
 ### 2. Two-Stage Asset Library + Resumable Batch (`build-assets` & `batch`)
 Scenes are composed by `SceneComposer` strictly from **approved** character poses and backgrounds in `assets/` (`assets/manifest.json`). Approved PNGs + `assets/manifest.json` are tracked in Git; `assets/raw/`, `assets/pending/`, and `assets/rejected/` are gitignored.
 
-1. **Stage 1 — Build pending assets** (Kaggle `KIDSTUBE_MODE=assets` with `flux2_klein`, or locally with `--mock`):
+1. **Stage 1 — Build pending assets** (Kaggle `MODE=assets` with `flux2_klein`, or locally with `--mock`):
    ```bash
    # Local Mac mock asset library (Pillow sprites, status=pending):
    python -m app.cli build-assets --mock
 
-   # On Kaggle GPU (KIDSTUBE_MODE=assets):
-   python -m app.cli --settings config/settings.kaggle.yaml build-assets --only-missing --out /kaggle/working/kidstube_assets
+   # Push and run on Kaggle GPU from Mac (uses temporary notebook copy; leaves repo unchanged):
+   kidstube kaggle push --mode assets
+   kidstube kaggle status
    ```
 2. **Stage 2 — Fetch, curate at `/assets`, and commit approved assets** (Mac):
    ```bash
@@ -81,11 +85,12 @@ Scenes are composed by `SceneComposer` strictly from **approved** character pose
    # Local Mac (uses mock providers; uses ephemeral Pillow sprites if assets/ has no manifest yet):
    python -m app.cli batch --n 3 --out ./artifacts/batch_local
 
-   # On Kaggle GPU (KIDSTUBE_MODE=batch; pulls approved assets/, runs LLM + Kokoro + SceneComposer + FFmpeg):
-   python -m app.cli --settings config/settings.kaggle.yaml batch --n 5 --out /kaggle/working/kidstube_batch
+   # Push and run on Kaggle GPU from Mac (pulls approved assets/, runs LLM + Kokoro + SceneComposer + FFmpeg):
+   kidstube kaggle push --mode batch --n 5
+   kidstube kaggle status
    ```
 
-See [kaggle/README.md](kaggle/README.md), [kaggle/run_batch_kaggle.py](kaggle/run_batch_kaggle.py), and [kaggle/pipo_friends_batch.ipynb](kaggle/pipo_friends_batch.ipynb) for the full Kaggle GPU notebook (`MODE=assets` and `MODE=batch`). Model and cutout licences are documented in [config/licenses.md](config/licenses.md).
+See [kaggle/README.md](kaggle/README.md), [kaggle/run_batch_kaggle.py](kaggle/run_batch_kaggle.py), and [kaggle/pipo_friends_batch.ipynb](kaggle/pipo_friends_batch.ipynb) for the full Kaggle GPU notebook (`MODE=assets` and `MODE=batch`) and optional `GITHUB_TOKEN` Kaggle Secret setup for private repos. Model and cutout licences are documented in [config/licenses.md](config/licenses.md).
 
 ### 2b. Script Validation, Safety & Evaluation (`eval-scripts`)
 Phase 2 adds externalized per-format prompts (`config/prompts/`), copyrighted IP/safety blocklists (`config/blocklist.yaml`), `local_hf_4bit` (`app/providers/local_hf_llm.py`, lazy-loaded from `[kaggle]`), a 3-attempt validation/safety retry loop, an n-gram variety guard (excluding cast names and catchphrases) + soft `hook_type` diversity rule, LLM + rule-based script safety, and a pre-render `FrameSafetyChecker` interface.
@@ -97,10 +102,19 @@ kidstube eval-scripts --n 20
 python -m app.cli eval-scripts --n 20
 ```
 
-### 3. Fetch Kaggle outputs onto your Mac (`fetch`)
+### 3. Push, monitor & fetch Kaggle runs (`kaggle`, `fetch`)
+
+Authenticate the Kaggle CLI (`pip install -e ".[tools]"`) using `~/.kaggle/access_token` (token starting with `KGAT_`), `KAGGLE_API_TOKEN`, `kaggle auth login`, or legacy `~/.kaggle/kaggle.json`. `KAGGLE_KEY` is not required; set only `KAGGLE_USERNAME` and `KAGGLE_KERNEL_SLUG` in `.env`:
 
 ```bash
-# Download via Kaggle API (`kaggle` CLI + KAGGLE_USERNAME/KAGGLE_KEY in .env) and queue for review:
+# Push a parameterized temporary notebook copy to Kaggle (`kaggle/kernel-metadata.json` generated automatically):
+kidstube kaggle push --mode assets
+kidstube kaggle push --mode batch --n 5
+kidstube kaggle status
+
+# Download outputs via Kaggle API and queue for review:
+kidstube fetch
+# Or override kernel explicitly:
 python -m app.cli fetch --kernel <kaggle-username>/<kernel-slug>
 
 # Or import an already-downloaded local batch directory:

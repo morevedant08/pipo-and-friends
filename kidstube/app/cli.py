@@ -14,7 +14,11 @@ from app.core.logging import setup_logging
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.pipeline.batch import run_batch_pipeline
 from app.pipeline.runner import run_mock_pipeline
-from app.publish.kaggle_fetch import fetch_kaggle_batch
+from app.publish.kaggle_fetch import (
+    fetch_kaggle_batch,
+    get_kaggle_kernel_status,
+    push_kaggle_notebook,
+)
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
 from app.scripts.eval import format_eval_report, run_script_evaluation
@@ -182,6 +186,44 @@ def _build_parser() -> argparse.ArgumentParser:
     assets_cmd.add_argument("--approve", default=None, help="Approve asset_id")
     assets_cmd.add_argument("--reject", default=None, help="Reject asset_id")
     assets_cmd.add_argument("--notes", default="", help="Optional review notes")
+
+    kaggle_cmd = sub.add_parser(
+        "kaggle",
+        help="Push parameterized notebook runs to Kaggle or check remote kernel status",
+    )
+    kaggle_sub = kaggle_cmd.add_subparsers(dest="kaggle_action", required=True)
+
+    kaggle_push = kaggle_sub.add_parser(
+        "push",
+        help="Generate kaggle/kernel-metadata.json and push a temporary notebook copy",
+    )
+    kaggle_push.add_argument(
+        "--mode",
+        required=True,
+        choices=["assets", "batch"],
+        help="Execution mode baked into the pushed notebook copy",
+    )
+    kaggle_push.add_argument(
+        "--n",
+        type=int,
+        default=None,
+        help="Optional batch count N baked into the pushed notebook copy",
+    )
+    kaggle_push.add_argument(
+        "--kernel",
+        default=None,
+        help="Optional Kaggle kernel slug override (<owner>/<slug> or <slug>)",
+    )
+
+    kaggle_status = kaggle_sub.add_parser(
+        "status",
+        help="Check remote kernel execution status via `kaggle kernels status`",
+    )
+    kaggle_status.add_argument(
+        "--kernel",
+        default=None,
+        help="Optional Kaggle kernel slug override (<owner>/<slug> or <slug>)",
+    )
     return parser
 
 
@@ -343,6 +385,24 @@ def main(argv: list[str] | None = None) -> int:
         records = list_asset_records(config.assets_dir, status_filter=args.status)
         print(json.dumps(records, indent=2))
         return 0
+
+    if args.command == "kaggle":
+        if args.kaggle_action == "push":
+            push_summary = push_kaggle_notebook(
+                config=config,
+                mode=args.mode,
+                batch_n=args.n,
+                kernel_slug=args.kernel,
+            )
+            print(json.dumps(push_summary.model_dump(), indent=2))
+            return 0
+        if args.kaggle_action == "status":
+            status_summary = get_kaggle_kernel_status(
+                config=config,
+                kernel_slug=args.kernel,
+            )
+            print(json.dumps(status_summary.model_dump(), indent=2))
+            return 0
 
     parser.print_help()
     return 1

@@ -327,6 +327,24 @@ class FetchSummary(BaseModel):
     skipped_existing_assets_count: int = 0
 
 
+class KagglePushSummary(BaseModel):
+    """Summary returned by `kidstube kaggle push` after pushing a parameterized notebook."""
+
+    kernel_slug: str
+    mode: Literal["assets", "batch"]
+    batch_n: int | None = None
+    metadata_path: str
+    notebook_path: str
+    output: str = ""
+
+
+class KaggleStatusSummary(BaseModel):
+    """Summary returned by `kidstube kaggle status`."""
+
+    kernel_slug: str
+    status_output: str
+
+
 class ReviewDecisionResult(BaseModel):
     """Outcome of approving or rejecting a video in the Mac review queue."""
 

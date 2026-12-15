@@ -11,23 +11,45 @@ To keep your Mac lightly loaded, heavy AI generation and FFmpeg rendering run on
 2. **TTS**: `hexgrad/Kokoro-82M`
 3. **Asset Library Only**: `black-forest-labs/FLUX.2-klein-4B` (T4 `float16` + CPU offload; generates character poses & backgrounds once)
 
+## Authentication & Setup (Mac CLI + Private Repo Secret)
+
+1. **Kaggle CLI (`[tools]` extra on Mac)**:
+   ```bash
+   pip install -e ".[tools]"
+   ```
+   Authenticate using the Kaggle CLI's native mechanisms (no `KAGGLE_KEY` required):
+   - Recommended: save your `KGAT_...` token in `~/.kaggle/access_token` (or export `KAGGLE_API_TOKEN`), or run `kaggle auth login` (legacy `~/.kaggle/kaggle.json` is also supported automatically).
+   - Set only `KAGGLE_USERNAME` and `KAGGLE_KERNEL_SLUG` in `.env` (neither is secret).
+2. **Optional Kaggle Secrets (in Kaggle Notebook Add-ons -> Secrets)**:
+   - `GITHUB_TOKEN`: only needed if this GitHub repository is private. Read via `kaggle_secrets.UserSecretsClient`, used solely in memory during clone/pull, never printed or written to logs/files, and stripped from the git remote URL immediately after cloning. Public repos clone without it.
+   - `HF_TOKEN`: optional Hugging Face token if a model requires gated access.
+
 ## Two-Stage Kaggle Workflow (`MODE=assets` -> Mac Curation -> `MODE=batch`)
 
-1. **Stage 1 — Build Pending Assets (`KIDSTUBE_MODE=assets`)**:
-   - Upload `pipo_friends_batch.ipynb` (or `run_batch_kaggle.py`) to Kaggle with GPU + Internet enabled and set `KIDSTUBE_MODE=assets` (plus optional Kaggle Secret `HF_TOKEN`).
+1. **Stage 1 — Push & Build Pending Assets (`MODE=assets`)**:
+   - From your Mac (generates `kaggle/kernel-metadata.json` with GPU + Internet + Private enabled and pushes a temporary copy of `pipo_friends_batch.ipynb` with `MODE="assets"`, leaving the repo notebook unchanged):
+     ```bash
+     kidstube kaggle push --mode assets
+     kidstube kaggle status
+     ```
    - Kaggle installs `[kaggle]` + `ffmpeg` + `espeak-ng`, runs `build-assets`, and saves pending PNGs + `manifest.json` to `/kaggle/working/kidstube_assets/`.
 2. **Stage 2 — Fetch, Curate & Commit on Mac**:
    ```bash
-   python -m app.cli fetch --kernel <your-kaggle-username>/<kernel-slug>
-   python -m app.cli review   # Open http://127.0.0.1:8000/assets to approve/reject/regenerate
+   kidstube fetch
+   kidstube review   # Open http://127.0.0.1:8000/assets to approve/reject/regenerate
    git add kidstube/assets && git commit -m "Add curated approved assets" && git push
    ```
    *(Only approved PNGs and `manifest.json` are tracked; `assets/raw/`, `assets/pending/`, and `assets/rejected/` are gitignored.)*
-3. **Stage 3 — Generate Shorts Batch (`KIDSTUBE_MODE=batch`)**:
-   - Run Kaggle with `KIDSTUBE_MODE=batch` (pulls your approved `assets/`, fails early if none are approved, generates scripts + Kokoro TTS + SceneComposer + FFmpeg MP4s into `/kaggle/working/kidstube_batch/`).
+3. **Stage 3 — Push & Generate Shorts Batch (`MODE=batch`)**:
+   - Push a batch run from Mac:
+     ```bash
+     kidstube kaggle push --mode batch --n 5
+     kidstube kaggle status
+     ```
+   - Kaggle pulls your approved `assets/`, fails early if none are approved, and renders scripts + Kokoro TTS + SceneComposer + FFmpeg MP4s into `/kaggle/working/kidstube_batch/`.
    - Fetch onto Mac, review at `http://127.0.0.1:8000/review`, and publish approved videos:
    ```bash
-   python -m app.cli fetch --kernel <your-kaggle-username>/<kernel-slug>
-   python -m app.cli review
-   python -m app.cli publish
+   kidstube fetch
+   kidstube review
+   kidstube publish
    ```

@@ -24,8 +24,8 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
 
 - **Open-source / free tools only:** No paid APIs.
 - **Compute split (light Mac / heavy Kaggle):**
-  - The **Mac** stays lightly loaded and only runs development with mock providers, the local review queue (`review`), fetching (`fetch`), and YouTube uploads (`publish`).
-  - Heavy AI and media work (**LLM, TTS, visual asset generation, and FFmpeg rendering**) runs in a **Kaggle GPU notebook** (`kidstube/kaggle/`).
+  - The **Mac** stays lightly loaded and only runs development with mock providers, the local review queue (`review`), Kaggle orchestration (`kaggle push`, `kaggle status`, `fetch` via optional `[tools]` extra + native `~/.kaggle/access_token` auth), and YouTube uploads (`publish`).
+  - Heavy AI and media work (**LLM, TTS, visual asset generation, and FFmpeg rendering**) runs in a **Kaggle GPU notebook** (`kidstube/kaggle/`, supporting optional `GITHUB_TOKEN` Kaggle Secret for private repos and `HF_TOKEN`).
 - **Mockable provider architecture:** Every provider (`llm`, `tts`, `image`, `youtube`) stays mockable; real providers are selected via `config/settings.yaml` (or preset files such as `config/settings.kaggle.yaml`).
   > **Implementation status note:** Real providers **`local_hf_4bit`** (Phase 2), **`kokoro`** (Phase 3), and **`flux2_klein`** (Phase 3) are **implemented** (optional `[kaggle]` extra, lazily imported). Real YouTube OAuth upload (`youtube_oauth`) is **NOT implemented yet** (Phase 4).
 - **Explicit two-stage asset & batch workflow:**

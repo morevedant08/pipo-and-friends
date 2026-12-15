@@ -29,6 +29,10 @@ dev = [
     "mypy>=1.13.0",
     "types-PyYAML>=6.0.12",
 ]
+tools = [
+    "kaggle>=2.2.0",
+    "six>=1.16.0",
+]
 kaggle = [
     "torch>=2.4.0",
     "transformers>=4.46.0",

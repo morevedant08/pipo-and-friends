@@ -41,35 +41,134 @@ ASSETS_OUT_DIR = WORKING_ROOT / "kidstube_assets"
 BATCH_OUT_DIR = WORKING_ROOT / "kidstube_batch"
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
-    print("+", " ".join(cmd))
-    subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=True)
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    secrets: tuple[str, ...] = (),
+) -> None:
+    safe_cmd = list(cmd)
+    for sec in secrets:
+        if sec:
+            safe_cmd = [part.replace(sec, "***") for part in safe_cmd]
+    print("+", " ".join(safe_cmd))
+
+    has_secrets = any(bool(s) for s in secrets)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        capture_output=has_secrets,
+        text=has_secrets,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = f"{proc.stderr or ''}\n{proc.stdout or ''}".strip() if has_secrets else ""
+        for sec in secrets:
+            if sec:
+                detail = detail.replace(sec, "***")
+        msg = f"Command failed (code {proc.returncode}): {' '.join(safe_cmd)}"
+        if detail:
+            msg = f"{msg}\n{detail}"
+        raise RuntimeError(msg)
 
 
-def get_optional_hf_token() -> str | None:
-    """Read HF_TOKEN from env or Kaggle Secrets without ever hardcoding credentials."""
-    env_tok = os.environ.get("HF_TOKEN", "").strip()
-    if env_tok:
-        return env_tok
+def get_optional_kaggle_secret(secret_name: str, *, check_env: bool = True) -> str | None:
+    """Read a secret from env (if enabled) or Kaggle Secrets without logging or persisting it."""
+    if check_env:
+        env_tok = os.environ.get(secret_name, "").strip()
+        if env_tok:
+            return env_tok
     try:
         from kaggle_secrets import UserSecretsClient
 
-        secret_tok = UserSecretsClient().get_secret("HF_TOKEN")
+        secret_tok = UserSecretsClient().get_secret(secret_name)
         return str(secret_tok).strip() or None
     except Exception:
         return None
+
+
+def get_optional_hf_token() -> str | None:
+    """Read optional HF_TOKEN from env or Kaggle Secrets without ever hardcoding credentials."""
+    return get_optional_kaggle_secret("HF_TOKEN", check_env=True)
+
+
+def get_optional_github_token() -> str | None:
+    """Read optional GITHUB_TOKEN strictly from Kaggle Secrets for private repo cloning."""
+    return get_optional_kaggle_secret("GITHUB_TOKEN", check_env=False)
+
+
+def build_clone_url(repo_url: str, github_token: str | None) -> str:
+    """Attach in-memory HTTPS token for private clone when a token is provided."""
+    if github_token and repo_url.startswith("https://"):
+        return f"https://x-access-token:{github_token}@{repo_url.removeprefix('https://')}"
+    return repo_url
+
+
+def sync_git_repo(repo_url: str, repo_branch: str, repo_dir: Path) -> None:
+    """Clone or update repo via optional Kaggle Secret GITHUB_TOKEN safely and clean origin."""
+    github_token = get_optional_github_token()
+    clone_url = build_clone_url(repo_url, github_token)
+    secrets = (github_token,) if github_token else ()
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        if not repo_dir.exists():
+            mode_label = "private via Kaggle Secret" if github_token else "public"
+            print(f"Cloning repository ({mode_label}): {repo_url}")
+            run_cmd(
+                [
+                    "git",
+                    "clone",
+                    "--branch",
+                    repo_branch,
+                    "--depth",
+                    "1",
+                    clone_url,
+                    str(repo_dir),
+                ],
+                env=git_env,
+                secrets=secrets,
+            )
+        else:
+            if github_token:
+                run_cmd(
+                    ["git", "remote", "set-url", "origin", clone_url],
+                    cwd=repo_dir,
+                    env=git_env,
+                    secrets=secrets,
+                )
+            run_cmd(
+                ["git", "fetch", "origin", repo_branch],
+                cwd=repo_dir,
+                env=git_env,
+                secrets=secrets,
+            )
+            run_cmd(["git", "checkout", repo_branch], cwd=repo_dir, env=git_env)
+            run_cmd(
+                ["git", "pull", "--ff-only", "origin", repo_branch],
+                cwd=repo_dir,
+                env=git_env,
+                secrets=secrets,
+            )
+    finally:
+        # Remove token from git remote URL on disk and clear in-memory references immediately
+        if github_token and (repo_dir / ".git").exists():
+            subprocess.run(
+                ["git", "remote", "set-url", "origin", repo_url],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        github_token = None
+        clone_url = repo_url
 
 
 # %% [markdown]
 # ## 1. Clone (or update) GitHub repository & fail early if `MODE=batch` lacks approved assets
 
 # %%
-if not REPO_DIR.exists():
-    run_cmd(["git", "clone", "--branch", REPO_BRANCH, "--depth", "1", REPO_URL, str(REPO_DIR)])
-else:
-    run_cmd(["git", "fetch", "origin", REPO_BRANCH], cwd=REPO_DIR)
-    run_cmd(["git", "checkout", REPO_BRANCH], cwd=REPO_DIR)
-    run_cmd(["git", "pull", "--ff-only", "origin", REPO_BRANCH], cwd=REPO_DIR)
+sync_git_repo(REPO_URL, REPO_BRANCH, REPO_DIR)
 
 if (REPO_DIR / "pyproject.toml").exists():
     PROJECT_DIR = REPO_DIR

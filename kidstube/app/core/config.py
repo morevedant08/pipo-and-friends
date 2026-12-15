@@ -47,9 +47,9 @@ class EnvSettings(BaseSettings):
     # Optional alternate settings YAML (e.g. config/settings.kaggle.yaml)
     kidstube_settings_file: str = ""
 
-    # Optional Kaggle API credentials for `kidstube fetch`
+    # Optional Kaggle metadata (KAGGLE_USERNAME is not secret; CLI auth uses
+    # ~/.kaggle/access_token, KAGGLE_API_TOKEN, `kaggle auth login`, or legacy kaggle.json)
     kaggle_username: str = ""
-    kaggle_key: str = ""
     kaggle_kernel_slug: str = ""
 
     # Optional future-phase secrets (never hardcoded; unused in mock mode)
