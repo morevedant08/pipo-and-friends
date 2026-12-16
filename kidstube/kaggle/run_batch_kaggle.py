@@ -11,6 +11,7 @@
 # %%
 import importlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -21,12 +22,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Explicit two-stage Kaggle workflow:
+# Explicit three-mode Kaggle workflow:
+#   MODE=check  -> installs + preflight (GPU, versions, imports, 1-sentence Kokoro smoke test) only
 #   MODE=assets -> generates pending character cutouts + backgrounds into /kaggle/working
 #   MODE=batch  -> validates approved assets exist, then renders N Shorts into /kaggle/working
 MODE = os.environ.get("KIDSTUBE_MODE", os.environ.get("MODE", "batch")).strip().lower()
-if MODE not in {"assets", "batch"}:
-    raise ValueError(f"Unsupported KIDSTUBE_MODE='{MODE}'. Expected 'assets' or 'batch'.")
+if MODE not in {"assets", "batch", "check"}:
+    raise ValueError(f"Unsupported KIDSTUBE_MODE='{MODE}'. Expected 'assets', 'batch', or 'check'.")
 
 REPO_URL = os.environ.get(
     "KIDSTUBE_REPO_URL", "https://github.com/morevedant08/pipo-and-friends.git"
@@ -247,7 +249,7 @@ def sync_git_repo(repo_url: str, repo_branch: str, repo_dir: Path) -> None:
 
 
 def inspect_torch_and_transformers() -> dict[str, Any]:
-    """Inspect preinstalled torch (with CUDA status) and transformers versions."""
+    """Inspect preinstalled torch (with CUDA status), transformers, numpy, and spacy."""
     torch_ver = _pkg_version("torch")
     cuda_ver: str | None = None
     has_cuda = False
@@ -279,7 +281,29 @@ def inspect_torch_and_transformers() -> dict[str, Any]:
         "torch_ok": torch_ok,
         "transformers_version": trf_ver,
         "transformers_ok": trf_ok,
+        "numpy_version": _pkg_version("numpy"),
+        "spacy_version": _pkg_version("spacy"),
     }
+
+
+def _constraints_args(project_dir: Path | None) -> tuple[list[str], Path | None]:
+    """Return pip `-c <constraints.txt>` arguments when kaggle/constraints.txt exists."""
+    if project_dir is None:
+        return [], None
+    cfile = project_dir / "kaggle" / "constraints.txt"
+    if cfile.is_file():
+        return ["-c", str(cfile)], cfile
+    return [], None
+
+
+def _has_spacy_en_core_web_sm() -> bool:
+    """Return True if spaCy's small English model (`en_core_web_sm`) is installed."""
+    try:
+        import spacy
+
+        return bool(spacy.util.is_package("en_core_web_sm"))
+    except Exception:
+        return importlib.util.find_spec("en_core_web_sm") is not None
 
 
 def install_kaggle_dependencies(
@@ -287,7 +311,8 @@ def install_kaggle_dependencies(
     *,
     secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Install [kaggle] + --ignore-requires-python kokoro without reinstalling good CUDA torch."""
+    """Install [kaggle] + --no-deps kokoro/misaki with constraints.txt (no churn/prereleases)."""
+    c_args, c_file = _constraints_args(project_dir)
     status = inspect_torch_and_transformers()
     if status["torch_ok"]:
         print(
@@ -310,6 +335,7 @@ def install_kaggle_dependencies(
                     "-m",
                     "pip",
                     "install",
+                    *c_args,
                     "--upgrade",
                     "--force-reinstall",
                     "torch>=2.4.0",
@@ -328,13 +354,14 @@ def install_kaggle_dependencies(
             "upgrading transformers>=4.46.0."
         )
 
-    # Step (a): install project + [kaggle] extra (excludes kokoro for Python 3.13 compatibility)
+    # Step (a): install project + [kaggle] extra (no rembg/onnxruntime, no kokoro, constrained)
     run_pip_cmd(
         [
             sys.executable,
             "-m",
             "pip",
             "install",
+            *c_args,
             "--upgrade-strategy",
             "only-if-needed",
             "-e",
@@ -344,30 +371,71 @@ def install_kaggle_dependencies(
         secrets=secrets,
     )
 
-    # Step (b): install kokoro + misaki ignoring Python <3.13 metadata cap on Kaggle
+    # Step (b1): install kokoro + misaki with --no-deps --ignore-requires-python
+    # Avoids misaki[en] backtracking through spacy-curated-transformers -> spacy 4.0.0.dev3
     run_pip_cmd(
         [
             sys.executable,
             "-m",
             "pip",
             "install",
+            *c_args,
+            "--no-deps",
             "--ignore-requires-python",
-            "--upgrade-strategy",
-            "only-if-needed",
             "kokoro>=0.9.4",
-            "misaki[en]>=0.9.4",
-            "soundfile",
+            "misaki>=0.9.4",
         ],
         cwd=project_dir,
         secrets=secrets,
     )
+
+    # Step (b2): explicit runtime deps for kokoro + misaki excluding spacy-curated-transformers
+    run_pip_cmd(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            *c_args,
+            "--upgrade-strategy",
+            "only-if-needed",
+            "loguru",
+            "addict",
+            "regex",
+            "num2words",
+            "phonemizer-fork",
+            "espeakng-loader",
+            "huggingface-hub>=0.26.0",
+            "soundfile>=0.12.1",
+            "spacy>=3.7,<4",
+        ],
+        cwd=project_dir,
+        secrets=secrets,
+    )
+
+    # Step (b3): download en_core_web_sm only if missing, keeping PIP_CONSTRAINT active
+    if _has_spacy_en_core_web_sm():
+        print("spaCy model 'en_core_web_sm' already installed.")
+    else:
+        print("Downloading spaCy model 'en_core_web_sm'...")
+        spacy_env = os.environ.copy()
+        if c_file is not None:
+            spacy_env["PIP_CONSTRAINT"] = str(c_file)
+        run_pip_cmd(
+            [sys.executable, "-m", "spacy", "download", "en_core_web_sm"],
+            cwd=project_dir,
+            env=spacy_env,
+            secrets=secrets,
+        )
 
     importlib.invalidate_caches()
     final_status = inspect_torch_and_transformers()
     print(
         "Installed dependency versions used -> "
         f"torch={final_status['torch_version']} (cuda={final_status['torch_cuda_version']}), "
-        f"transformers={final_status['transformers_version']}"
+        f"transformers={final_status['transformers_version']}, "
+        f"spacy={final_status['spacy_version']}, "
+        f"numpy={final_status['numpy_version']}"
     )
     return final_status
 
@@ -377,12 +445,14 @@ def _upgrade_diffusers_only(project_dir: Path | None, secrets: tuple[str, ...] =
     for mod_name in list(sys.modules):
         if mod_name == "diffusers" or mod_name.startswith("diffusers."):
             del sys.modules[mod_name]
+    c_args, _c_file = _constraints_args(project_dir)
     run_pip_cmd(
         [
             sys.executable,
             "-m",
             "pip",
             "install",
+            *c_args,
             "--upgrade",
             "--upgrade-strategy",
             "only-if-needed",
@@ -397,15 +467,43 @@ def _upgrade_diffusers_only(project_dir: Path | None, secrets: tuple[str, ...] =
     return new_ver
 
 
+def run_kokoro_smoke_test(repo_id: str = TTS_MODEL_ID) -> dict[str, Any]:
+    """Run a 1-sentence Kokoro TTS synthesis test (downloads only Kokoro-82M small weights)."""
+    from kokoro import KPipeline
+
+    pipe = KPipeline(lang_code="a", repo_id=repo_id)
+    sample_count = 0
+    chunk_count = 0
+    for item in pipe("Hello Pipo, stars twinkle tonight.", voice="af_heart", speed=1.0):
+        audio = getattr(item, "audio", None)
+        if audio is None and isinstance(item, tuple) and len(item) >= 3:
+            audio = item[2]
+        if audio is not None:
+            if hasattr(audio, "__len__"):
+                sample_count += len(audio)
+            else:
+                sample_count += sum(1 for _ in audio)
+            chunk_count += 1
+    if sample_count <= 0:
+        raise RuntimeError("Kokoro smoke synthesis produced 0 audio samples.")
+    return {
+        "chunks": chunk_count,
+        "samples": sample_count,
+        "duration_sec": round(sample_count / 24000.0, 3),
+    }
+
+
 def preflight_check(
     mode: str,
     *,
     project_dir: Path | None = None,
     use_mock: bool = False,
     check_rembg: bool | None = None,
+    run_kokoro_smoke: bool | None = None,
+    tts_model_id: str = TTS_MODEL_ID,
     secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Print GPU/package versions and verify all required imports before model download."""
+    """Print GPU/package versions, verify imports, run check-mode smoke test, print PASS/FAIL."""
     print("=== PREFLIGHT CHECK ===")
     py_ver = platform.python_version()
     print(f"Python: {py_ver} ({sys.version.split()[0]})")
@@ -435,6 +533,8 @@ def preflight_check(
         "bitsandbytes",
         "kokoro",
         "misaki",
+        "spacy",
+        "numpy",
     )
     versions = {pkg: (_pkg_version(pkg) or "not installed") for pkg in tracked_pkgs}
     print("Package versions:")
@@ -442,19 +542,19 @@ def preflight_check(
         print(f"  - {pkg}: {ver}")
 
     if use_mock:
-        print("Preflight import checks skipped (USE_MOCK_PROVIDERS=true).")
-        return {"python": py_ver, "gpus": gpu_info, "versions": versions}
+        print("Preflight PASS (mock mode skipped heavy imports).")
+        return {"python": py_ver, "gpus": gpu_info, "versions": versions, "passed": True}
 
     require_rembg = (
         check_rembg
         if check_rembg is not None
-        else (
-            mode == "assets"
-            or os.environ.get("KIDSTUBE_REQUIRE_REMBG", "").lower() in {"1", "true", "yes"}
-        )
+        else os.environ.get("KIDSTUBE_REQUIRE_REMBG", "").lower() in {"1", "true", "yes"}
     )
+    should_smoke = run_kokoro_smoke if run_kokoro_smoke is not None else (mode == "check")
 
+    summary_lines: list[str] = []
     failures: list[str] = []
+    kokoro_imported = False
 
     # Auto-upgrade diffusers only if installed diffusers is too old for Flux2KleinPipeline
     diffusers_upgrade_error: str | None = None
@@ -469,22 +569,31 @@ def preflight_check(
             except Exception as upg_exc:
                 diffusers_upgrade_error = _redact_secrets(str(upg_exc), secrets)
 
-    def _check_import(label: str, fn: Any) -> None:
+    def _check_step(label: str, fn: Any) -> bool:
         try:
-            fn()
+            res = fn()
+            detail = f" ({res})" if isinstance(res, str) and res else ""
+            summary_lines.append(f"  [PASS] {label}{detail}")
+            return True
         except Exception as exc:
             detail = _redact_secrets(f"{type(exc).__name__}: {exc}", secrets)
             if label.startswith("diffusers") and diffusers_upgrade_error:
                 detail = f"{detail} (upgrade failed: {diffusers_upgrade_error})"
+            summary_lines.append(f"  [FAIL] {label}: {detail}")
             failures.append(f"  - {label}: {detail}")
+            return False
 
-    def _imp_kokoro() -> None:
+    def _imp_kokoro() -> str:
         from kokoro import KPipeline  # noqa: F401
 
-    def _imp_diffusers() -> None:
+        return "KPipeline imported"
+
+    def _imp_diffusers() -> str:
         from diffusers import Flux2KleinPipeline  # noqa: F401
 
-    def _imp_transformers() -> None:
+        return "Flux2KleinPipeline imported"
+
+    def _imp_transformers() -> str:
         import transformers  # noqa: F401
         from transformers import (  # noqa: F401
             AutoModelForCausalLM,
@@ -492,26 +601,58 @@ def preflight_check(
             BitsAndBytesConfig,
         )
 
-    def _imp_rembg() -> None:
+        return "transformers classes imported"
+
+    def _imp_rembg() -> str:
         from rembg import new_session, remove  # noqa: F401
 
-    _check_import("kokoro (KPipeline)", _imp_kokoro)
-    _check_import("diffusers (Flux2KleinPipeline)", _imp_diffusers)
-    _check_import(
+        return "rembg imported"
+
+    kokoro_imported = _check_step("kokoro (KPipeline)", _imp_kokoro)
+    _check_step("diffusers (Flux2KleinPipeline)", _imp_diffusers)
+    _check_step(
         "transformers (AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig)",
         _imp_transformers,
     )
     if require_rembg:
-        _check_import("rembg (new_session, remove)", _imp_rembg)
+        _check_step("rembg (new_session, remove)", _imp_rembg)
+
+    smoke_info: dict[str, Any] | None = None
+    if should_smoke:
+        if kokoro_imported:
+            def _smoke() -> str:
+                nonlocal smoke_info
+                smoke_info = run_kokoro_smoke_test(repo_id=tts_model_id)
+                return (
+                    f"{smoke_info['samples']} samples, "
+                    f"{smoke_info['duration_sec']}s audio"
+                )
+
+            _check_step("kokoro_smoke_test (1-sentence synthesis)", _smoke)
+        else:
+            msg = "Skipped because kokoro (KPipeline) failed import check"
+            summary_lines.append(f"  [FAIL] kokoro_smoke_test (1-sentence synthesis): {msg}")
+            failures.append(f"  - kokoro_smoke_test: {msg}")
+
+    overall = "FAIL" if failures else "PASS"
+    print("=== PREFLIGHT PASS/FAIL SUMMARY ===")
+    for line in summary_lines:
+        print(line)
+    print(f"PREFLIGHT RESULT: {overall}")
 
     if failures:
         summary = "\n".join(failures)
         raise RuntimeError(
-            f"Preflight failed ({len(failures)} import check(s) failed):\n{summary}"
+            f"Preflight FAILED ({len(failures)} check(s) failed):\n{summary}"
         )
 
-    print("Preflight PASSED: all required runtime imports verified.")
-    return {"python": py_ver, "gpus": gpu_info, "versions": versions}
+    return {
+        "python": py_ver,
+        "gpus": gpu_info,
+        "versions": versions,
+        "kokoro_smoke": smoke_info,
+        "passed": True,
+    }
 
 
 # %% [markdown]
@@ -561,10 +702,15 @@ install_kaggle_dependencies(PROJECT_DIR)
 # ## 2b. Preflight Check (GPU, Versions, & Imports Before Downloading Models)
 
 # %%
-preflight_check(mode=MODE, project_dir=PROJECT_DIR, use_mock=USE_MOCK_PROVIDERS)
+preflight_check(
+    mode=MODE,
+    project_dir=PROJECT_DIR,
+    use_mock=USE_MOCK_PROVIDERS,
+    tts_model_id=TTS_MODEL_ID,
+)
 
 # %% [markdown]
-# ## 3. Download required models to `/kaggle/working/models`
+# ## 3. Download required models to `/kaggle/working/models` (skipped in `MODE=check`)
 
 # %%
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -575,7 +721,9 @@ all_model_targets = {
     "image_flux2_klein_4b": IMAGE_MODEL_ID,
 }
 
-if not USE_MOCK_PROVIDERS:
+if MODE == "check":
+    print("MODE=check: skipping LLM / FLUX model downloads.")
+elif not USE_MOCK_PROVIDERS:
     from huggingface_hub import snapshot_download
 
     selected_keys = (
@@ -592,32 +740,37 @@ if not USE_MOCK_PROVIDERS:
         )
 
 # %% [markdown]
-# ## 4. Execute `MODE=assets` or `MODE=batch`
+# ## 4. Execute `MODE=assets` or `MODE=batch` (skipped in `MODE=check`)
 
 # %%
-env = os.environ.copy()
-env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
-if hf_token:
-    env["HF_TOKEN"] = hf_token
-
-base_cli = [sys.executable, "-m", "app.cli"]
-if not USE_MOCK_PROVIDERS:
-    base_cli.extend(["--settings", "config/settings.kaggle.yaml"])
-
-if MODE == "assets":
-    ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    assets_cmd = [*base_cli, "build-assets", "--only-missing", "--out", str(ASSETS_OUT_DIR)]
-    run_cmd(assets_cmd, cwd=PROJECT_DIR, env=env)
-    active_out = ASSETS_OUT_DIR
+if MODE == "check":
+    active_out: Path | None = None
+    print("MODE=check complete: environment & Kokoro synthesis verified; exiting cleanly.")
 else:
-    BATCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    batch_cmd = [*base_cli, "batch", "--n", str(BATCH_N), "--out", str(BATCH_OUT_DIR)]
-    run_cmd(batch_cmd, cwd=PROJECT_DIR, env=env)
-    active_out = BATCH_OUT_DIR
+    env = os.environ.copy()
+    env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
+    if hf_token:
+        env["HF_TOKEN"] = hf_token
+
+    base_cli = [sys.executable, "-m", "app.cli"]
+    if not USE_MOCK_PROVIDERS:
+        base_cli.extend(["--settings", "config/settings.kaggle.yaml"])
+
+    if MODE == "assets":
+        ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        assets_cmd = [*base_cli, "build-assets", "--only-missing", "--out", str(ASSETS_OUT_DIR)]
+        run_cmd(assets_cmd, cwd=PROJECT_DIR, env=env)
+        active_out = ASSETS_OUT_DIR
+    else:
+        BATCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        batch_cmd = [*base_cli, "batch", "--n", str(BATCH_N), "--out", str(BATCH_OUT_DIR)]
+        run_cmd(batch_cmd, cwd=PROJECT_DIR, env=env)
+        active_out = BATCH_OUT_DIR
 
 # %%
-print(f"\nGenerated outputs in {active_out}:")
-for path in sorted(active_out.rglob("*")):
-    if path.is_file():
-        size_kb = path.stat().st_size / 1024.0
-        print(f" - {path.relative_to(active_out)} ({size_kb:.1f} KB)")
+if active_out is not None:
+    print(f"\nGenerated outputs in {active_out}:")
+    for path in sorted(active_out.rglob("*")):
+        if path.is_file():
+            size_kb = path.stat().st_size / 1024.0
+            print(f" - {path.relative_to(active_out)} ({size_kb:.1f} KB)")

@@ -343,26 +343,46 @@ def test_notebook_private_repo_clone_uses_secret_and_cleans_remote(
     assert secret_token not in fail_cap.err
 
 
-def test_pyproject_excludes_kokoro_from_kaggle_and_documents_reason() -> None:
+def test_pyproject_excludes_kokoro_and_rembg_from_kaggle_and_has_constraints() -> None:
     pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    kaggle_deps = pyproject["project"]["optional-dependencies"]["kaggle"]
+    opt = pyproject["project"]["optional-dependencies"]
+    kaggle_deps = opt["kaggle"]
     assert not any(dep.lower().startswith("kokoro") for dep in kaggle_deps)
+    assert not any(dep.lower().startswith("rembg") for dep in kaggle_deps)
+    assert not any(dep.lower().startswith("onnxruntime") for dep in kaggle_deps)
     assert any(dep.lower().startswith("diffusers") for dep in kaggle_deps)
     assert any(dep.lower().startswith("soundfile") for dep in kaggle_deps)
+
+    cutout_deps = opt["cutout"]
+    assert any(dep.lower().startswith("rembg") for dep in cutout_deps)
+    assert any(dep.lower().startswith("onnxruntime") for dep in cutout_deps)
+
+    constraints = (PACKAGE_ROOT / "kaggle" / "constraints.txt").read_text(encoding="utf-8")
+    assert "numpy<2.4" in constraints
+    assert "spacy>=3.7,<4" in constraints
 
     readme = (PACKAGE_ROOT / "README.md").read_text(encoding="utf-8")
     assert "[kokoro]" in readme
     assert "3.13" in readme
+    assert "--no-deps" in readme
     assert "--ignore-requires-python" in readme
+    assert "constraints.txt" in readme
+    assert "[cutout]" in readme
 
 
-def test_kaggle_two_step_install_preserves_cuda_torch_and_shows_last_40_lines(
+def test_kaggle_two_step_install_constraints_no_pre_and_spacy_download(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
     install_deps = ns["install_kaggle_dependencies"]
 
-    # Fake preinstalled CUDA torch + modern transformers
+    # Provide a local copy of kaggle/constraints.txt under tmp_path
+    (tmp_path / "kaggle").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        PACKAGE_ROOT / "kaggle" / "constraints.txt",
+        tmp_path / "kaggle" / "constraints.txt",
+    )
+
     fake_torch = ModuleType("torch")
     fake_torch.__version__ = "2.6.0+cu124"  # type: ignore[attr-defined]
     fake_torch.version = ModuleType("torch.version")  # type: ignore[attr-defined]
@@ -374,25 +394,36 @@ def test_kaggle_two_step_install_preserves_cuda_torch_and_shows_last_40_lines(
     fake_trf = ModuleType("transformers")
     fake_trf.__version__ = "4.48.1"  # type: ignore[attr-defined]
 
+    spacy_model_installed = False
+    fake_spacy = ModuleType("spacy")
+    fake_spacy.__version__ = "3.8.2"  # type: ignore[attr-defined]
+    fake_spacy.util = type(  # type: ignore[attr-defined]
+        "_Util", (), {"is_package": staticmethod(lambda _name: spacy_model_installed)}
+    )()
+
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "transformers", fake_trf)
+    monkeypatch.setitem(sys.modules, "spacy", fake_spacy)
 
-    fake_vers = {"torch": "2.6.0+cu124", "transformers": "4.48.1"}
+    fake_vers = {
+        "torch": "2.6.0+cu124",
+        "transformers": "4.48.1",
+        "spacy": "3.8.2",
+        "numpy": "2.1.3",
+    }
     import importlib.metadata as importlib_meta
 
     real_meta_version = importlib_meta.version
+    monkeypatch.setattr(
+        importlib_meta,
+        "version",
+        lambda name: fake_vers[name] if name in fake_vers else real_meta_version(name),
+    )
 
-    def _fake_version(name: str) -> str:
-        if name in fake_vers:
-            return fake_vers[name]
-        return real_meta_version(name)
-
-    monkeypatch.setattr(importlib_meta, "version", _fake_version)
-
-    pip_calls: list[list[str]] = []
+    seen_calls: list[dict[str, Any]] = []
 
     def _ok_pip(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        pip_calls.append(cmd)
+        seen_calls.append({"cmd": cmd, "env": kwargs.get("env") or {}})
         return subprocess.CompletedProcess(
             cmd, 0, stdout="Successfully processed deps\n", stderr=""
         )
@@ -402,22 +433,53 @@ def test_kaggle_two_step_install_preserves_cuda_torch_and_shows_last_40_lines(
     assert status["torch_ok"] is True
     assert status["transformers_ok"] is True
 
-    # Two-step install without -q and without reinstalling torch
-    assert len(pip_calls) == 2
-    assert "-q" not in pip_calls[0]
-    assert pip_calls[0][-2:] == ["-e", ".[kaggle]"]
-    assert "-q" not in pip_calls[1]
-    assert "--ignore-requires-python" in pip_calls[1]
-    assert "kokoro>=0.9.4" in pip_calls[1]
-    assert "misaki[en]>=0.9.4" in pip_calls[1]
-    assert "soundfile" in pip_calls[1]
+    # Step (a) .[kaggle] + Step (b1) no-deps kokoro/misaki + (b2) explicit deps + (b3) spacy dl
+    assert len(seen_calls) == 4
+    cpath = str(tmp_path / "kaggle" / "constraints.txt")
+    for call in seen_calls:
+        joined = " ".join(call["cmd"])
+        assert "-q" not in call["cmd"]
+        assert "--pre" not in call["cmd"]
+        assert "spacy-curated-transformers" not in joined
+        assert "misaki[en]" not in joined
+
+    assert "-c" in seen_calls[0]["cmd"] and cpath in seen_calls[0]["cmd"]
+    assert seen_calls[0]["cmd"][-2:] == ["-e", ".[kaggle]"]
+
+    assert "--no-deps" in seen_calls[1]["cmd"]
+    assert "--ignore-requires-python" in seen_calls[1]["cmd"]
+    assert "kokoro>=0.9.4" in seen_calls[1]["cmd"]
+    assert "misaki>=0.9.4" in seen_calls[1]["cmd"]
+    assert cpath in seen_calls[1]["cmd"]
+
+    for dep in (
+        "loguru",
+        "addict",
+        "regex",
+        "num2words",
+        "phonemizer-fork",
+        "espeakng-loader",
+        "huggingface-hub>=0.26.0",
+        "soundfile>=0.12.1",
+        "spacy>=3.7,<4",
+    ):
+        assert dep in seen_calls[2]["cmd"]
+    assert cpath in seen_calls[2]["cmd"]
+
+    assert seen_calls[3]["cmd"][-4:] == ["-m", "spacy", "download", "en_core_web_sm"]
+    assert seen_calls[3]["env"]["PIP_CONSTRAINT"] == cpath
+
+    # If en_core_web_sm is already installed, skip spacy download step
+    seen_calls.clear()
+    spacy_model_installed = True
+    install_deps(tmp_path)
+    assert len(seen_calls) == 3
 
     out_text = capsys.readouterr().out
     assert "Keeping preinstalled CUDA torch 2.6.0+cu124" in out_text
     assert "Keeping preinstalled transformers 4.48.1" in out_text
 
     # Failure shows LAST 40 lines and redacts tokens
-    pip_calls.clear()
     monkeypatch.setenv("HF_TOKEN", "hf_super_secret_install_tok")
     noisy_lines = [f"pip_log_line_{i}" for i in range(1, 59)]
     noisy_lines.append("error with hf_super_secret_install_tok and KGAT_bad_tok")
@@ -438,12 +500,104 @@ def test_kaggle_two_step_install_preserves_cuda_torch_and_shows_last_40_lines(
     assert "KGAT_bad_tok" not in err_msg
 
 
-def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
+def test_lazy_cutout_extra_only_installs_when_colour_key_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    from PIL import Image, ImageDraw
+
+    from app.visuals.cutout import cutout_character_rgba
+
+    # Clean solid-background image passes colour_key -> never installs [cutout]
+    clean_img = Image.new("RGB", (200, 200), (255, 255, 255))
+    draw = ImageDraw.Draw(clean_img)
+    draw.ellipse([(40, 40), (160, 160)], fill=(255, 183, 3))
+
+    pip_calls: list[list[str]] = []
+
+    def _fail_if_pip_called(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        pip_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fail_if_pip_called)
+    _rgba_ok, method_ok = cutout_character_rgba(clean_img, max_dim=200)
+    assert method_ok == "colour_key"
+    assert pip_calls == []
+
+    # Busy background image fails colour_key -> triggers lazy [cutout] install when rembg missing
+    busy_img = Image.new("RGB", (180, 180), (255, 255, 255))
+    bdraw = ImageDraw.Draw(busy_img)
+    for x in range(0, 180, 16):
+        bdraw.rectangle([(x, 0), (x + 8, 180)], fill=(30, 170, 80))
+
+    monkeypatch.delitem(sys.modules, "rembg", raising=False)
+    real_import = builtins.__import__
+    rembg_installed = False
+
+    def _fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "rembg" and not rembg_installed:
+            raise ImportError("rembg not installed yet")
+        return real_import(name, *args, **kwargs)
+
+    def _fake_install_cutout(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal rembg_installed
+        pip_calls.append(cmd)
+        fake_rembg = ModuleType("rembg")
+        fake_rembg.new_session = lambda model: f"session:{model}"  # type: ignore[attr-defined]
+
+        def _remove(img: Image.Image, session: Any = None) -> Image.Image:
+            out = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(out)
+            d.ellipse([(40, 40), (140, 140)], fill=(255, 100, 0, 255))
+            return out
+
+        fake_rembg.remove = _remove  # type: ignore[attr-defined]
+        sys.modules["rembg"] = fake_rembg
+        rembg_installed = True
+        return subprocess.CompletedProcess(cmd, 0, stdout="Installed rembg\n", stderr="")
+
+    monkeypatch.setattr(builtins, "__import__", _fake_import)
+    monkeypatch.setattr(subprocess, "run", _fake_install_cutout)
+    rgba_fb, method_fb = cutout_character_rgba(busy_img, max_dim=180)
+    assert method_fb == "rembg_u2net"
+    assert len(pip_calls) == 1
+    assert any("[cutout]" in part for part in pip_calls[0])
+    assert any("constraints.txt" in part for part in pip_calls[0])
+    assert rgba_fb.mode == "RGBA"
+
+
+def test_mode_check_push_and_preflight_kokoro_smoke_without_large_models(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import builtins
     import importlib.metadata as importlib_meta
 
+    # 1. `kidstube kaggle push --mode check` pushes MODE="check" temp copy cleanly
+    cfg, root = _make_kaggle_config(tmp_path)
+    captured_nb_src: list[str] = []
+
+    def _fake_cli_push(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["kernels", "push"]:
+            nb_json = json.loads(
+                (Path(cmd[4]) / "pipo_friends_batch.ipynb").read_text(encoding="utf-8")
+            )
+            captured_nb_src.append("".join(nb_json["cells"][1]["source"]))
+            return subprocess.CompletedProcess(cmd, 0, stdout="Pushed check run\n", stderr="")
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/local/bin/kaggle")
+    monkeypatch.setattr(subprocess, "run", _fake_cli_push)
+    monkeypatch.setattr("app.cli.load_config", lambda settings_file=None: cfg)
+    assert cli_main(["kaggle", "push", "--mode", "check"]) == 0
+    assert 'MODE = "check"' in captured_nb_src[0]
+
+    # 2. Check MODE="check" section guard never downloads LLM or FLUX models
+    script_text = (PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py").read_text(encoding="utf-8")
+    sec3_block = script_text.split("# ## 3.", 1)[1].split("# ## 4.", 1)[0]
+    assert 'if MODE == "check":' in sec3_block
+
+    # 3. Preflight upgrades old diffusers, runs 1-sentence Kokoro smoke test, prints PASS summary
     ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
     preflight = ns["preflight_check"]
 
@@ -461,20 +615,27 @@ def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
     fake_torch.cuda = fake_cuda  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
+    smoke_calls: list[tuple[str, str, str, float]] = []
+
+    class _FakeKPipeline:
+        def __init__(self, lang_code: str = "a", repo_id: str = "") -> None:
+            self._lang = lang_code
+            self._repo = repo_id
+
+        def __call__(self, text: str, voice: str = "af_heart", speed: float = 1.0):
+            smoke_calls.append((self._repo, text, voice, speed))
+            yield type("_Res", (), {"audio": [0.1] * 2400})()
+
     fake_kokoro = ModuleType("kokoro")
-    fake_kokoro.KPipeline = object  # type: ignore[attr-defined]
+    fake_kokoro.KPipeline = _FakeKPipeline  # type: ignore[attr-defined]
     fake_trf = ModuleType("transformers")
     fake_trf.AutoModelForCausalLM = object  # type: ignore[attr-defined]
     fake_trf.AutoTokenizer = object  # type: ignore[attr-defined]
     fake_trf.BitsAndBytesConfig = object  # type: ignore[attr-defined]
-    fake_rembg = ModuleType("rembg")
-    fake_rembg.new_session = object  # type: ignore[attr-defined]
-    fake_rembg.remove = object  # type: ignore[attr-defined]
-    old_diffusers = ModuleType("diffusers")  # Too old: lacks Flux2KleinPipeline
+    old_diffusers = ModuleType("diffusers")  # Missing Flux2KleinPipeline -> upgraded
 
     monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
     monkeypatch.setitem(sys.modules, "transformers", fake_trf)
-    monkeypatch.setitem(sys.modules, "rembg", fake_rembg)
     monkeypatch.setitem(sys.modules, "diffusers", old_diffusers)
 
     fake_vers = {
@@ -485,6 +646,8 @@ def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
         "bitsandbytes": "0.45.0",
         "kokoro": "0.9.4",
         "misaki": "0.9.4",
+        "spacy": "3.8.2",
+        "numpy": "2.1.3",
     }
     monkeypatch.setattr(
         importlib_meta,
@@ -501,21 +664,25 @@ def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
         new_diffusers = ModuleType("diffusers")
         new_diffusers.Flux2KleinPipeline = object  # type: ignore[attr-defined]
         sys.modules["diffusers"] = new_diffusers
-        fake_vers["diffusers"] = "0.37.0"
-        return subprocess.CompletedProcess(cmd, 0, stdout="Upgraded diffusers-0.37.0", stderr="")
+        fake_vers["diffusers"] = "0.43.0"
+        return subprocess.CompletedProcess(cmd, 0, stdout="Upgraded diffusers-0.43.0", stderr="")
 
     monkeypatch.setattr(subprocess, "run", _fake_upgrade_diffusers)
 
-    info = preflight(mode="assets", project_dir=tmp_path)
+    info = preflight(mode="check", project_dir=tmp_path)
+    assert info["passed"] is True
+    assert info["kokoro_smoke"]["samples"] == 2400
+    assert len(smoke_calls) == 1
     assert len(upgrade_cmds) == 1
     assert upgrade_cmds[0][-3:] == ["--upgrade-strategy", "only-if-needed", "diffusers"]
-    assert info["gpus"][0]["name"] == "Tesla T4"
-    assert info["versions"]["diffusers"] == "0.37.0"
+    assert info["versions"]["diffusers"] == "0.43.0"
 
     out_text = capsys.readouterr().out
     assert "Tesla T4" in out_text
     assert "15.00 GiB" in out_text
-    expected_pkgs = (
+    assert "PREFLIGHT RESULT: PASS" in out_text
+    assert "[PASS] kokoro_smoke_test" in out_text
+    for pkg in (
         "torch",
         "transformers",
         "diffusers",
@@ -523,11 +690,10 @@ def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
         "bitsandbytes",
         "kokoro",
         "misaki",
-    )
-    for pkg in expected_pkgs:
+    ):
         assert f"- {pkg}:" in out_text
 
-    # Failure case: ALL 4 imports fail -> ONE summary error lists every failing import
+    # Failure case: ALL imports fail -> ONE summary error lists every failing import
     for mod in ("kokoro", "diffusers", "transformers", "rembg"):
         monkeypatch.delitem(sys.modules, mod, raising=False)
     fake_vers.clear()
@@ -541,11 +707,13 @@ def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
 
     monkeypatch.setattr(builtins, "__import__", _all_fail_import)
     with pytest.raises(RuntimeError) as summary_exc:
-        preflight(mode="assets", project_dir=tmp_path)
+        preflight(mode="check", project_dir=tmp_path, check_rembg=True)
 
     msg = str(summary_exc.value)
-    assert "4 import check(s) failed" in msg
+    assert "Preflight FAILED" in msg
     assert "kokoro (KPipeline)" in msg
     assert "diffusers (Flux2KleinPipeline)" in msg
     assert "transformers (" in msg
     assert "rembg (new_session, remove)" in msg
+    assert "kokoro_smoke_test" in msg
+    assert "PREFLIGHT RESULT: FAIL" in capsys.readouterr().out

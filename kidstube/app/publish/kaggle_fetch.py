@@ -521,7 +521,7 @@ def write_kernel_metadata(
 def prepare_notebook_with_params(
     notebook_path: Path,
     dest_notebook_path: Path,
-    mode: Literal["assets", "batch"],
+    mode: Literal["assets", "batch", "check"],
     batch_n: int | None = None,
 ) -> Path:
     """Write a temporary notebook copy with explicit MODE and optional BATCH_N."""
@@ -572,14 +572,16 @@ def prepare_notebook_with_params(
 
 def push_kaggle_notebook(
     config: ConfigBundle,
-    mode: Literal["assets", "batch"],
+    mode: Literal["assets", "batch", "check"],
     batch_n: int | None = None,
     kernel_slug: str | None = None,
     client: KaggleKernelClient | None = None,
 ) -> KagglePushSummary:
     """Generate `kaggle/kernel-metadata.json` and push a temp parameterized notebook copy."""
-    if mode not in {"assets", "batch"}:
-        raise ValueError(f"Unsupported Kaggle push mode '{mode}'. Expected 'assets' or 'batch'.")
+    if mode not in {"assets", "batch", "check"}:
+        raise ValueError(
+            f"Unsupported Kaggle push mode '{mode}'. Expected 'assets', 'batch', or 'check'."
+        )
     if batch_n is not None and batch_n < 1:
         raise ValueError("--n must be >= 1.")
 

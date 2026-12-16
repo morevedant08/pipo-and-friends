@@ -43,17 +43,22 @@ pip install -e ".[dev]"
 # Optional on Mac: install Kaggle CLI tooling (`kaggle` + `six`) for push/status/fetch
 # pip install -e ".[tools]"
 
-# On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, diffusers, rembg)
-# pip install -e ".[kaggle]"
-# Note [kokoro]: `kokoro>=0.9.4` and `misaki 0.9.4` cap Requires-Python at <3.13, so they are
-# excluded from `[kaggle]` and installed separately on Kaggle's Python 3.13 runtime:
-# pip install --ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile
+# On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, diffusers)
+# pip install -c kaggle/constraints.txt -e ".[kaggle]"
+# Optional fallback background removal (`rembg`, `onnxruntime`) lives in `[cutout]` and is
+# installed lazily only if colour-key cutout fails its quality check:
+# pip install -c kaggle/constraints.txt -e ".[cutout]"
+# Note [kokoro]: `kokoro>=0.9.4` and `misaki 0.9.4` cap Requires-Python at <3.13, and
+# `misaki[en]` backtracks through `spacy-curated-transformers` into prerelease `spacy` builds.
+# On Kaggle Python 3.13, they are excluded from `[kaggle]` and installed cleanly via:
+# pip install -c kaggle/constraints.txt --no-deps --ignore-requires-python "kokoro>=0.9.4" "misaki>=0.9.4"
+# pip install -c kaggle/constraints.txt loguru addict regex num2words phonemizer-fork espeakng-loader huggingface-hub soundfile "spacy>=3.7,<4"
 
 # Copy environment template (mock providers require zero API keys)
 cp .env.example .env
 ```
 
-> **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, which causes `pip install -e ".[kaggle]"` to fail on Kaggle (Python 3.13). Therefore `kokoro` is excluded from `[kaggle]` in `pyproject.toml`, and `kaggle/run_batch_kaggle.py` / `kaggle/pipo_friends_batch.ipynb` install dependencies in two steps (`-e .[kaggle]`, then `--ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile`) followed by a preflight check before model downloads.
+> **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, which causes `pip install -e ".[kaggle]"` to fail on Kaggle (Python 3.13), and `misaki[en]` triggers `spacy-curated-transformers` backtracking into `spacy` pre-releases. Therefore `kokoro` is excluded from `[kaggle]`, `[cutout]` (`rembg` + `onnxruntime`) is separate and lazy, and `kaggle/run_batch_kaggle.py` / `kaggle/pipo_friends_batch.ipynb` install with `kaggle/constraints.txt` (`numpy<2.4`, `spacy>=3.7,<4`) + `--no-deps --ignore-requires-python` for `kokoro`/`misaki` before running the preflight check.
 
 ---
 
@@ -113,6 +118,7 @@ Authenticate the Kaggle CLI (`pip install -e ".[tools]"`) using `~/.kaggle/acces
 
 ```bash
 # Push a parameterized temporary notebook copy to Kaggle (`kaggle/kernel-metadata.json` generated automatically):
+kidstube kaggle push --mode check      # Fast environment + import + 1-sentence Kokoro check (no LLM/FLUX download)
 kidstube kaggle push --mode assets
 kidstube kaggle push --mode batch --n 5
 kidstube kaggle status

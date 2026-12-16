@@ -200,7 +200,7 @@ def _build_parser() -> argparse.ArgumentParser:
     kaggle_push.add_argument(
         "--mode",
         required=True,
-        choices=["assets", "batch"],
+        choices=["assets", "batch", "check"],
         help="Execution mode baked into the pushed notebook copy",
     )
     kaggle_push.add_argument(

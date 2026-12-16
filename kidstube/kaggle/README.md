@@ -24,7 +24,14 @@ To keep your Mac lightly loaded, heavy AI generation and FFmpeg rendering run on
    - `GITHUB_TOKEN`: only needed if this GitHub repository is private. Read via `kaggle_secrets.UserSecretsClient`, used solely in memory during clone/pull, never printed or written to logs/files, and stripped from the git remote URL immediately after cloning. Public repos clone without it.
    - `HF_TOKEN`: optional Hugging Face token if a model requires gated access.
 
-## Two-Stage Kaggle Workflow (`MODE=assets` -> Mac Curation -> `MODE=batch`)
+## Three-Mode Kaggle Workflow (`MODE=check` / `MODE=assets` -> Mac Curation -> `MODE=batch`)
+
+0. **Optional Stage 0 — Preflight Only (`MODE=check`)**:
+   ```bash
+   kidstube kaggle push --mode check
+   kidstube kaggle status
+   ```
+   Runs installs + preflight (Python, GPU, versions, imports including `from kokoro import KPipeline`, and a 1-sentence Kokoro synthesis test), prints a `PASS`/`FAIL` summary, and exits **without** downloading LLM or FLUX models.
 
 1. **Stage 1 — Push & Build Pending Assets (`MODE=assets`)**:
    - From your Mac (generates `kaggle/kernel-metadata.json` with GPU + Internet + Private enabled and pushes a temporary copy of `pipo_friends_batch.ipynb` with `MODE="assets"`, leaving the repo notebook unchanged):
@@ -32,8 +39,8 @@ To keep your Mac lightly loaded, heavy AI generation and FFmpeg rendering run on
      kidstube kaggle push --mode assets
      kidstube kaggle status
      ```
-   - Kaggle runs system setup (`ffmpeg`, `espeak-ng`), a two-step Python install (`pip install -e .[kaggle]` preserving preinstalled CUDA `torch` and current `transformers`, followed by `pip install --ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile`), and a preflight import/GPU check before downloading models, then runs `build-assets` into `/kaggle/working/kidstube_assets/`.
-     > **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, so `kokoro` is kept out of `[kaggle]` in `pyproject.toml` to prevent Kaggle Python 3.13 installs from failing.
+   - Kaggle installs system deps (`ffmpeg`, `espeak-ng`), runs constrained installs (`kaggle/constraints.txt` keeping `numpy<2.4` and `spacy>=3.7,<4`, `[kaggle]`, `--no-deps --ignore-requires-python` `kokoro`/`misaki` + explicit deps excluding `spacy-curated-transformers`, plus `en_core_web_sm` if missing; `[cutout]` `rembg`+`onnxruntime` is installed lazily only if colour-key cutout fails), runs preflight before downloading models, and saves pending PNGs + `manifest.json` to `/kaggle/working/kidstube_assets/`.
+     > **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, and `misaki[en]` backtracks via `spacy-curated-transformers`, so both are installed with `--no-deps --ignore-requires-python` and explicit runtime deps alongside `kaggle/constraints.txt`.
 2. **Stage 2 — Fetch, Curate & Commit on Mac**:
    ```bash
    kidstube fetch

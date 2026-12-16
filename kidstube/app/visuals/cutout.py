@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import math
+import subprocess
+import sys
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -188,16 +192,49 @@ def evaluate_cutout_quality(
     )
 
 
+def _lazy_install_cutout_extra() -> None:
+    """Install optional [cutout] packages lazily only when colour-key fallback needs rembg."""
+    pkg_root = Path(__file__).resolve().parents[2]
+    constraints = pkg_root / "kaggle" / "constraints.txt"
+    cmd = [sys.executable, "-m", "pip", "install", "--upgrade-strategy", "only-if-needed"]
+    if constraints.is_file():
+        cmd.extend(["-c", str(constraints)])
+    if (pkg_root / "pyproject.toml").is_file():
+        cmd.extend(["-e", f"{pkg_root}[cutout]"])
+    else:
+        cmd.extend(["rembg>=2.0.60", "onnxruntime>=1.19.0"])
+
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stdout or "").splitlines()[-40:])
+        raise RuntimeError(
+            "Colour-key cutout failed quality checks and automatic lazy install of optional "
+            "`[cutout]` (`rembg`, `onnxruntime`) failed:\n"
+            f"{tail}\nInstall manually with: pip install -e '.[cutout]'"
+        )
+    importlib.invalidate_caches()
+
+
 def _rembg_u2net_cutout(image: Image.Image) -> Image.Image:
     """Lazy rembg fallback strictly pinned to `u2net` (Apache-2.0 weights)."""
     try:
         from rembg import new_session, remove
     except ImportError as exc:
-        raise RuntimeError(
-            "Colour-key cutout failed quality checks and optional `rembg` fallback "
-            "(pinned to Apache-2.0 `u2net`) is not installed. Install [kaggle] extra: "
-            "pip install -e '.[kaggle]'"
-        ) from exc
+        try:
+            _lazy_install_cutout_extra()
+            from rembg import new_session, remove
+        except Exception as install_exc:
+            raise RuntimeError(
+                "Colour-key cutout failed quality checks and optional `[cutout]` fallback "
+                "(`rembg` pinned to Apache-2.0 `u2net`, `onnxruntime`) is unavailable. "
+                "Install with: pip install -e '.[cutout]'"
+            ) from (install_exc if install_exc is not exc else exc)
 
     session = new_session(PINNED_REMBG_MODEL)
     result = remove(image.convert("RGB"), session=session)

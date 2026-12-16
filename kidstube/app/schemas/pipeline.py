@@ -331,7 +331,7 @@ class KagglePushSummary(BaseModel):
     """Summary returned by `kidstube kaggle push` after pushing a parameterized notebook."""
 
     kernel_slug: str
-    mode: Literal["assets", "batch"]
+    mode: Literal["assets", "batch", "check"]
     batch_n: int | None = None
     metadata_path: str
     notebook_path: str
