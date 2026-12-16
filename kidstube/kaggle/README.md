@@ -39,7 +39,7 @@ To keep your Mac lightly loaded, heavy AI generation and FFmpeg rendering run on
      kidstube kaggle push --mode assets
      kidstube kaggle status
      ```
-   - Kaggle installs system deps (`ffmpeg`, `espeak-ng`), runs constrained installs (`kaggle/constraints.txt` keeping `numpy<2.4` and `spacy>=3.7,<4`, `[kaggle]`, `--no-deps --ignore-requires-python` `kokoro`/`misaki` + explicit deps excluding `spacy-curated-transformers`, plus `en_core_web_sm` if missing; `[cutout]` `rembg`+`onnxruntime` is installed lazily only if colour-key cutout fails), runs preflight before downloading models, and saves pending PNGs + `manifest.json` to `/kaggle/working/kidstube_assets/`.
+   - Kaggle sets `HF_HUB_DISABLE_XET=1`, downloads only the required image model weights (`*.safetensors` subdirs, skipping duplicate monolith/fp32/bin/image files) into `/kaggle/temp` (never `/kaggle/working`) after verifying `free_space >= 1.3x` total size, runs `build-assets` on T4 (`float16` + `enable_model_cpu_offload()`), and writes only the generated asset outputs + `manifest.json` to `/kaggle/working/kidstube_assets/`.
      > **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, and `misaki[en]` backtracks via `spacy-curated-transformers`, so both are installed with `--no-deps --ignore-requires-python` and explicit runtime deps alongside `kaggle/constraints.txt`.
 2. **Stage 2 — Fetch, Curate & Commit on Mac**:
    ```bash

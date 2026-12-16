@@ -9,6 +9,7 @@
 # - **Image Assets Only**: `black-forest-labs/FLUX.2-klein-4B` (T4 fp16 + CPU offload)
 
 # %%
+import fnmatch
 import importlib
 import importlib.metadata
 import importlib.util
@@ -19,8 +20,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import traceback
 from pathlib import Path
 from typing import Any
+
+# Set BEFORE importing huggingface_hub/transformers/diffusers/kokoro to disable Xet downloader
+os.environ["HF_HUB_DISABLE_XET"] = "1"
 
 # Explicit three-mode Kaggle workflow:
 #   MODE=check  -> installs + preflight (GPU, versions, imports, 1-sentence Kokoro smoke test) only
@@ -42,14 +49,52 @@ LLM_MODEL_ID = os.environ.get("KIDSTUBE_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 TTS_MODEL_ID = os.environ.get("KIDSTUBE_TTS_MODEL", "hexgrad/Kokoro-82M")
 IMAGE_MODEL_ID = os.environ.get("KIDSTUBE_IMAGE_MODEL", "black-forest-labs/FLUX.2-klein-4B")
 
+def resolve_scratch_root() -> Path:
+    """Use /kaggle/temp if present (else /tmp) for heavy models, never /kaggle/working."""
+    override = os.environ.get("KIDSTUBE_SCRATCH_DIR", "").strip()
+    if override:
+        return Path(override)
+    kaggle_temp = Path("/kaggle/temp")
+    if kaggle_temp.exists() and kaggle_temp.is_dir():
+        return kaggle_temp
+    return Path(tempfile.gettempdir())
+
+
 WORKING_ROOT = Path("/kaggle/working")
 REPO_DIR = WORKING_ROOT / "repo"
-MODELS_DIR = WORKING_ROOT / "models"
 ASSETS_OUT_DIR = WORKING_ROOT / "kidstube_assets"
 BATCH_OUT_DIR = WORKING_ROOT / "kidstube_batch"
 
+SCRATCH_ROOT = resolve_scratch_root()
+MODELS_DIR = Path(os.environ.get("KIDSTUBE_MODELS_DIR") or (SCRATCH_ROOT / "kidstube_models"))
+HF_HOME_DIR = SCRATCH_ROOT / "hf_home"
+os.environ["HF_HOME"] = str(HF_HOME_DIR)
+os.environ["HUGGINGFACE_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
+
 MIN_TORCH_VERSION = (2, 4, 0)
-MIN_TRANSFORMERS_VERSION = (4, 46, 0)
+MIN_TRANSFORMERS_VERSION = (4, 51, 0)
+DISK_SAFETY_MULTIPLIER = 1.3
+DOWNLOAD_MAX_ATTEMPTS = 3
+DOWNLOAD_RETRY_BACKOFF_BASE_SEC = 5.0
+COMMON_IGNORE_PATTERNS = [
+    "*.bin",
+    "*.ckpt",
+    "*.msgpack",
+    "*.onnx",
+    "*.onnx_data",
+    "*fp32*",
+    "*_fp32*",
+    "*.png",
+    "*.jpg",
+    "*.jpeg",
+    "*.webp",
+    "*.gif",
+    "*.mp4",
+    "*.wav",
+    "eval/*",
+    "samples/*",
+    "README*",
+]
 PIP_FAILURE_TAIL_LINES = 40
 _SECRET_TOKEN_RE = re.compile(
     r"(KGAT_[A-Za-z0-9._-]+|hf_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
@@ -346,12 +391,26 @@ def install_kaggle_dependencies(
 
     if status["transformers_ok"]:
         print(
-            f"Keeping preinstalled transformers {status['transformers_version']} (>=4.46.0)."
+            f"Keeping preinstalled transformers {status['transformers_version']} (>=4.51.0)."
         )
     else:
         print(
-            f"Preinstalled transformers missing or <4.46.0 ({status['transformers_version']}); "
-            "upgrading transformers>=4.46.0."
+            f"Preinstalled transformers missing or <4.51.0 ({status['transformers_version']}); "
+            "upgrading transformers>=4.51.0 (required for Qwen3 text_encoder in FLUX.2 Klein)."
+        )
+        run_pip_cmd(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                *c_args,
+                "--upgrade-strategy",
+                "only-if-needed",
+                "transformers>=4.51.0",
+            ],
+            cwd=project_dir,
+            secrets=secrets,
         )
 
     # Step (a): install project + [kaggle] extra (no rembg/onnxruntime, no kokoro, constrained)
@@ -599,6 +658,7 @@ def preflight_check(
             AutoModelForCausalLM,
             AutoTokenizer,
             BitsAndBytesConfig,
+            Qwen3ForCausalLM,
         )
 
         return "transformers classes imported"
@@ -653,6 +713,171 @@ def preflight_check(
         "kokoro_smoke": smoke_info,
         "passed": True,
     }
+
+
+def get_model_download_patterns(label: str) -> tuple[list[str], list[str]]:
+    """Return (allow_patterns, ignore_patterns) keeping only needed weights/configs."""
+    if label == "image_flux2_klein_4b":
+        # Diffusers Flux2KleinPipeline uses subdirs (skips duplicate root monolith safetensors)
+        return (
+            [
+                "model_index.json",
+                "scheduler/*",
+                "text_encoder/*",
+                "tokenizer/*",
+                "transformer/*",
+                "vae/*",
+                "unet/*",
+            ],
+            list(COMMON_IGNORE_PATTERNS),
+        )
+    if label == "tts_kokoro":
+        return (
+            ["config.json", "*.pth", "voices/*.pt", "*.safetensors"],
+            list(COMMON_IGNORE_PATTERNS),
+        )
+    return (
+        [
+            "*.safetensors",
+            "*.safetensors.index.json",
+            "config.json",
+            "generation_config.json",
+            "tokenizer*",
+            "vocab.*",
+            "merges.txt",
+            "special_tokens_map.json",
+            "added_tokens.json",
+            "chat_template*",
+        ],
+        list(COMMON_IGNORE_PATTERNS),
+    )
+
+
+def _matches_hub_patterns(
+    rel_path: str,
+    allow_patterns: list[str] | None,
+    ignore_patterns: list[str] | None,
+) -> bool:
+    if allow_patterns and not any(fnmatch.fnmatch(rel_path, pat) for pat in allow_patterns):
+        return False
+    if ignore_patterns and any(fnmatch.fnmatch(rel_path, pat) for pat in ignore_patterns):
+        return False
+    return True
+
+
+def _extract_failing_filename(text: str) -> str:
+    match = re.search(
+        r"([A-Za-z0-9_./-]+\.(?:safetensors|pth|pt|json|txt|jinja|bin|model))",
+        text,
+    )
+    return match.group(1) if match else "unknown"
+
+
+def download_model_with_checks(
+    *,
+    label: str,
+    repo_id: str,
+    target_path: Path,
+    cache_dir: Path,
+    token: str | None = None,
+    max_attempts: int = DOWNLOAD_MAX_ATTEMPTS,
+    backoff_base_sec: float = DOWNLOAD_RETRY_BACKOFF_BASE_SEC,
+    sleep_fn: Any = time.sleep,
+) -> Path:
+    """Inspect repo file sizes & free space (>=1.3x), then download with classic HTTP & retries."""
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    os.environ["HF_HOME"] = str(cache_dir.parent)
+    os.environ["HUGGINGFACE_HUB_CACHE"] = str(cache_dir)
+
+    from huggingface_hub import HfApi, snapshot_download
+
+    allow_patterns, ignore_patterns = get_model_download_patterns(label)
+    target_path.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    api = HfApi(token=token)
+    info = api.model_info(repo_id, files_metadata=True)
+    siblings = getattr(info, "siblings", None) or []
+    selected: list[tuple[str, int]] = []
+    for sib in siblings:
+        rpath = str(getattr(sib, "rfilename", "") or "")
+        if rpath and _matches_hub_patterns(rpath, allow_patterns, ignore_patterns):
+            selected.append((rpath, int(getattr(sib, "size", 0) or 0)))
+
+    total_bytes = sum(sz for _p, sz in selected)
+    total_gb = total_bytes / 1e9
+    total_gib = total_bytes / (1024**3)
+    disk = shutil.disk_usage(target_path)
+    free_gb = disk.free / 1e9
+    free_gib = disk.free / (1024**3)
+
+    print(f"=== HF DOWNLOAD PLAN: {label} ({repo_id}) ===")
+    print(f"Target dir: {target_path} | HF cache: {cache_dir} | HF_HUB_DISABLE_XET=1")
+    print(f"Files to fetch ({len(selected)}, total {total_gb:.2f} GB / {total_gib:.2f} GiB):")
+    for rpath, sz in sorted(selected):
+        print(f"  - {rpath} ({sz / (1024**2):.2f} MiB)")
+    print(
+        f"Free disk space at {target_path}: {free_gb:.2f} GB ({free_gib:.2f} GiB) free / "
+        f"{disk.total / 1e9:.2f} GB total"
+    )
+
+    required_bytes = int(total_bytes * DISK_SAFETY_MULTIPLIER)
+    if required_bytes > 0 and disk.free < required_bytes:
+        raise RuntimeError(
+            f"Insufficient free disk space at '{target_path}' for '{repo_id}': "
+            f"need >= {required_bytes / 1e9:.2f} GB (1.3x of {total_gb:.2f} GB), "
+            f"but only {free_gb:.2f} GB free."
+        )
+
+    secrets = (token,) if token else ()
+    last_tb = ""
+    last_file = "unknown"
+    for attempt in range(1, max_attempts + 1):
+        try:
+            print(
+                f"Downloading '{repo_id}' (attempt {attempt}/{max_attempts}, "
+                "classic downloader)..."
+            )
+            snapshot_download(
+                repo_id=repo_id,
+                local_dir=str(target_path),
+                cache_dir=str(cache_dir),
+                allow_patterns=allow_patterns,
+                ignore_patterns=ignore_patterns,
+                token=token,
+            )
+            print(f"Download complete: {repo_id} -> {target_path}")
+            return target_path
+        except Exception as exc:
+            raw_tb = traceback.format_exc()
+            last_tb = _redact_secrets(f"{raw_tb}\n{exc}", secrets)
+            last_file = _extract_failing_filename(last_tb)
+            if attempt < max_attempts:
+                wait_sec = backoff_base_sec * (2 ** (attempt - 1))
+                print(
+                    f"Download attempt {attempt}/{max_attempts} failed for '{repo_id}' "
+                    f"(file={last_file}): {_redact_secrets(str(exc), secrets)}. "
+                    f"Retrying in {wait_sec:.0f}s (downloads resume)..."
+                )
+                sleep_fn(wait_sec)
+
+    final_disk = shutil.disk_usage(target_path)
+    tail = "\n".join(last_tb.splitlines()[-PIP_FAILURE_TAIL_LINES:])
+    disk_msg = (
+        f"total={final_disk.total / 1e9:.2f} GB, "
+        f"used={final_disk.used / 1e9:.2f} GB, "
+        f"free={final_disk.free / 1e9:.2f} GB"
+    )
+    err_summary = (
+        f"Model download FAILED after {max_attempts} attempts:\n"
+        f"  repo_id: {repo_id}\n"
+        f"  file: {last_file}\n"
+        f"  target_dir: {target_path}\n"
+        f"  disk_usage: {disk_msg}\n"
+        f"--- Last {PIP_FAILURE_TAIL_LINES} lines ---\n{tail}"
+    )
+    print(err_summary)
+    raise RuntimeError(err_summary)
 
 
 # %% [markdown]
@@ -710,10 +935,11 @@ preflight_check(
 )
 
 # %% [markdown]
-# ## 3. Download required models to `/kaggle/working/models` (skipped in `MODE=check`)
+# ## 3. Download required models to `/kaggle/temp` (or `/tmp`), never `/kaggle/working`
 
 # %%
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
+HF_HOME_DIR.mkdir(parents=True, exist_ok=True)
 hf_token = get_optional_hf_token()
 all_model_targets = {
     "llm_4bit": LLM_MODEL_ID,
@@ -722,25 +948,24 @@ all_model_targets = {
 }
 
 if MODE == "check":
-    print("MODE=check: skipping LLM / FLUX model downloads.")
+    print("MODE=check: skipping large LLM / FLUX model downloads.")
 elif not USE_MOCK_PROVIDERS:
-    from huggingface_hub import snapshot_download
-
     selected_keys = (
         ["image_flux2_klein_4b"] if MODE == "assets" else ["llm_4bit", "tts_kokoro"]
     )
+    hf_cache_dir = HF_HOME_DIR / "hub"
     for label in selected_keys:
         repo_id = all_model_targets[label]
-        target_path = MODELS_DIR / label
-        print(f"Downloading {label}: {repo_id} -> {target_path}")
-        snapshot_download(
+        download_model_with_checks(
+            label=label,
             repo_id=repo_id,
-            local_dir=str(target_path),
+            target_path=MODELS_DIR / label,
+            cache_dir=hf_cache_dir,
             token=hf_token,
         )
 
 # %% [markdown]
-# ## 4. Execute `MODE=assets` or `MODE=batch` (skipped in `MODE=check`)
+# ## 4. Execute `MODE=assets` or `MODE=batch` (outputs only in `/kaggle/working`)
 
 # %%
 if MODE == "check":
@@ -749,6 +974,9 @@ if MODE == "check":
 else:
     env = os.environ.copy()
     env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
+    env["HF_HOME"] = str(HF_HOME_DIR)
+    env["HUGGINGFACE_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
+    env["HF_HUB_DISABLE_XET"] = "1"
     if hf_token:
         env["HF_TOKEN"] = hf_token
 

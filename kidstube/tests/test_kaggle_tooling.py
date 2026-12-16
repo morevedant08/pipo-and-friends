@@ -392,7 +392,7 @@ def test_kaggle_two_step_install_constraints_no_pre_and_spacy_download(
     fake_torch.cuda = fake_cuda  # type: ignore[attr-defined]
 
     fake_trf = ModuleType("transformers")
-    fake_trf.__version__ = "4.48.1"  # type: ignore[attr-defined]
+    fake_trf.__version__ = "4.56.1"  # type: ignore[attr-defined]
 
     spacy_model_installed = False
     fake_spacy = ModuleType("spacy")
@@ -407,7 +407,7 @@ def test_kaggle_two_step_install_constraints_no_pre_and_spacy_download(
 
     fake_vers = {
         "torch": "2.6.0+cu124",
-        "transformers": "4.48.1",
+        "transformers": "4.56.1",
         "spacy": "3.8.2",
         "numpy": "2.1.3",
     }
@@ -477,7 +477,7 @@ def test_kaggle_two_step_install_constraints_no_pre_and_spacy_download(
 
     out_text = capsys.readouterr().out
     assert "Keeping preinstalled CUDA torch 2.6.0+cu124" in out_text
-    assert "Keeping preinstalled transformers 4.48.1" in out_text
+    assert "Keeping preinstalled transformers 4.56.1" in out_text
 
     # Failure shows LAST 40 lines and redacts tokens
     monkeypatch.setenv("HF_TOKEN", "hf_super_secret_install_tok")
@@ -632,6 +632,7 @@ def test_mode_check_push_and_preflight_kokoro_smoke_without_large_models(
     fake_trf.AutoModelForCausalLM = object  # type: ignore[attr-defined]
     fake_trf.AutoTokenizer = object  # type: ignore[attr-defined]
     fake_trf.BitsAndBytesConfig = object  # type: ignore[attr-defined]
+    fake_trf.Qwen3ForCausalLM = object  # type: ignore[attr-defined]
     old_diffusers = ModuleType("diffusers")  # Missing Flux2KleinPipeline -> upgraded
 
     monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
@@ -640,7 +641,7 @@ def test_mode_check_push_and_preflight_kokoro_smoke_without_large_models(
 
     fake_vers = {
         "torch": "2.6.0+cu124",
-        "transformers": "4.48.1",
+        "transformers": "4.56.1",
         "diffusers": "0.33.0",
         "accelerate": "1.2.0",
         "bitsandbytes": "0.45.0",
@@ -717,3 +718,149 @@ def test_mode_check_push_and_preflight_kokoro_smoke_without_large_models(
     assert "rembg (new_session, remove)" in msg
     assert "kokoro_smoke_test" in msg
     assert "PREFLIGHT RESULT: FAIL" in capsys.readouterr().out
+
+
+def test_hf_download_disables_xet_checks_space_filters_and_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
+    assert ns["os"].environ["HF_HUB_DISABLE_XET"] == "1"
+    assert "/kaggle/working" not in str(ns["MODELS_DIR"])
+    assert "/kaggle/working" not in str(ns["HF_HOME_DIR"])
+    assert "/kaggle/working" not in str(ns["os"].environ["HF_HOME"])
+
+    # Verify per-model pattern selection on real repo file trees
+    get_patterns = ns["get_model_download_patterns"]
+    matches = ns["_matches_hub_patterns"]
+
+    flux_allow, flux_ignore = get_patterns("image_flux2_klein_4b")
+    assert matches("model_index.json", flux_allow, flux_ignore) is True
+    assert (
+        matches("transformer/diffusion_pytorch_model.safetensors", flux_allow, flux_ignore) is True
+    )
+    assert (
+        matches("text_encoder/model-00001-of-00002.safetensors", flux_allow, flux_ignore) is True
+    )
+    assert matches("vae/diffusion_pytorch_model.safetensors", flux_allow, flux_ignore) is True
+    # Skips duplicate 7.75 GB root checkpoint + jpg README images + fp32/bin/ckpt/onnx
+    assert matches("flux-2-klein-4b.safetensors", flux_allow, flux_ignore) is False
+    assert matches("editing.jpg", flux_allow, flux_ignore) is False
+    assert matches("transformer/model.fp32.safetensors", flux_allow, flux_ignore) is False
+    assert matches("text_encoder/pytorch_model.bin", flux_allow, flux_ignore) is False
+
+    kokoro_allow, kokoro_ignore = get_patterns("tts_kokoro")
+    assert matches("config.json", kokoro_allow, kokoro_ignore) is True
+    assert matches("kokoro-v1_0.pth", kokoro_allow, kokoro_ignore) is True
+    assert matches("voices/af_heart.pt", kokoro_allow, kokoro_ignore) is True
+    assert matches("eval/TTS_Arena.jpeg", kokoro_allow, kokoro_ignore) is False
+    assert matches("samples/HEARME.wav", kokoro_allow, kokoro_ignore) is False
+
+    # Mode selection ensures MODE=assets downloads only image model; batch downloads llm + tts
+    script_text = (PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py").read_text(encoding="utf-8")
+    sec3_block = script_text.split("# ## 3.", 1)[1].split("# ## 4.", 1)[0]
+    assert '["image_flux2_klein_4b"] if MODE == "assets"' in sec3_block
+    assert '["llm_4bit", "tts_kokoro"]' in sec3_block
+
+    # Fake huggingface_hub checking HfApi model_info, >=1.3x disk space guard, and 3x retries
+    fake_siblings = [
+        type("_Sib", (), {"rfilename": "model_index.json", "size": 500})(),
+        type("_Sib", (), {"rfilename": "flux-2-klein-4b.safetensors", "size": 8_000_000_000})(),
+        type(
+            "_Sib",
+            (),
+            {"rfilename": "transformer/diffusion_pytorch_model.safetensors", "size": 5_000_000_000},
+        )(),
+        type("_Sib", (), {"rfilename": "editing.jpg", "size": 3_000_000})(),
+    ]
+
+    dl_calls: list[dict[str, Any]] = []
+    attempt_counter = 0
+
+    class _FakeHfApi:
+        def __init__(self, token: str | None = None) -> None:
+            self.token = token
+
+        def model_info(self, repo_id: str, files_metadata: bool = False) -> Any:
+            assert files_metadata is True
+            return type("_Info", (), {"siblings": fake_siblings})()
+
+    def _flaky_snapshot_download(**kwargs: Any) -> str:
+        nonlocal attempt_counter
+        attempt_counter += 1
+        dl_calls.append(kwargs)
+        if attempt_counter < 3:
+            raise RuntimeError(
+                "Internal Writer Error on transformer/diffusion_pytorch_model.safetensors"
+            )
+        return str(kwargs["local_dir"])
+
+    fake_hf = ModuleType("huggingface_hub")
+    fake_hf.HfApi = _FakeHfApi  # type: ignore[attr-defined]
+    fake_hf.snapshot_download = _flaky_snapshot_download  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+
+    download_fn = ns["download_model_with_checks"]
+    target_dir = tmp_path / "temp_models" / "image_flux2_klein_4b"
+    cache_dir = tmp_path / "temp_hf" / "hub"
+
+    # Case 1: Insufficient free space (< 1.3x of 5.0 GB = 6.5 GB) fails BEFORE downloading
+    DiskUsage = type("_Disk", (), {})
+    small_disk = DiskUsage()
+    small_disk.total = 20_000_000_000  # type: ignore[attr-defined]
+    small_disk.used = 14_500_000_000  # type: ignore[attr-defined]
+    small_disk.free = 5_500_000_000  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: small_disk)
+
+    with pytest.raises(RuntimeError, match=r"Insufficient free disk space.*1\.3x"):
+        download_fn(
+            label="image_flux2_klein_4b",
+            repo_id="black-forest-labs/FLUX.2-klein-4B",
+            target_path=target_dir,
+            cache_dir=cache_dir,
+            sleep_fn=lambda _s: None,
+        )
+    assert attempt_counter == 0
+
+    # Case 2: Enough free space -> succeeds on attempt 3 after 2 retries with cache_dir in temp
+    big_disk = DiskUsage()
+    big_disk.total = 60_000_000_000  # type: ignore[attr-defined]
+    big_disk.used = 10_000_000_000  # type: ignore[attr-defined]
+    big_disk.free = 50_000_000_000  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: big_disk)
+
+    sleeps: list[float] = []
+    res_path = download_fn(
+        label="image_flux2_klein_4b",
+        repo_id="black-forest-labs/FLUX.2-klein-4B",
+        target_path=target_dir,
+        cache_dir=cache_dir,
+        backoff_base_sec=5.0,
+        sleep_fn=sleeps.append,
+    )
+    assert res_path == target_dir
+    assert attempt_counter == 3
+    assert sleeps == [5.0, 10.0]
+    assert dl_calls[0]["cache_dir"] == str(cache_dir)
+    assert "flux-2-klein-4b.safetensors" not in capsys.readouterr().out
+
+    # Case 3: Persistent failure after 3 attempts reports repo_id, file name, disk usage & 40 lines
+    def _always_fail_snapshot(**kwargs: Any) -> str:
+        lines = [f"trace_line_{i}" for i in range(1, 55)]
+        lines.append("Writer Error in text_encoder/model-00001-of-00002.safetensors")
+        raise RuntimeError("\n".join(lines))
+
+    fake_hf.snapshot_download = _always_fail_snapshot  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError) as dl_exc:
+        download_fn(
+            label="image_flux2_klein_4b",
+            repo_id="black-forest-labs/FLUX.2-klein-4B",
+            target_path=target_dir,
+            cache_dir=cache_dir,
+            backoff_base_sec=1.0,
+            sleep_fn=lambda _s: None,
+        )
+    msg = str(dl_exc.value)
+    assert "black-forest-labs/FLUX.2-klein-4B" in msg
+    assert "text_encoder/model-00001-of-00002.safetensors" in msg
+    assert "free=50.00 GB" in msg
+    assert "Last 40 lines" in msg
