@@ -20,10 +20,13 @@ from app.schemas.pipeline import (
 )
 from app.scripts.parser import (
     ScriptParseError,
+    ScriptTruncatedError,
     assign_render_defaults,
     parse_script_draft_json,
     redact_secrets,
+    strip_echoed_prompt,
 )
+from app.scripts.prompts import build_script_prompt
 from app.scripts.validator import validate_script_draft
 from app.scripts.variety import StoredScriptRef, build_variety_notes
 
@@ -45,13 +48,23 @@ def _save_failure_artifact(
     stage: str,
     raw_text: str,
     reason: str,
+    prompt_text: str | None = None,
 ) -> tuple[dict[str, str] | None, str]:
-    sanitized = redact_secrets(raw_text)[:_FAILURE_MAX_CHARS]
+    completion_only, prompt_detected = strip_echoed_prompt(raw_text)
+    effective_raw = completion_only if prompt_detected else raw_text
+    sanitized = redact_secrets(effective_raw)[:_FAILURE_MAX_CHARS]
     preview = sanitized[:_FAILURE_PREVIEW_CHARS]
     if failure_dir is None:
         return None, preview
 
     failure_dir.mkdir(parents=True, exist_ok=True)
+    prompt_path_str = ""
+    if prompt_text and prompt_text.strip():
+        prompt_file = failure_dir / "_prompt.txt"
+        if not prompt_file.exists():
+            prompt_file.write_text(redact_secrets(prompt_text)[:200], encoding="utf-8")
+        prompt_path_str = str(prompt_file)
+
     file_path = failure_dir / f"{_sanitize_topic_slug(topic_key)}_attempt{attempt}.txt"
     file_path.write_text(sanitized, encoding="utf-8")
     artifact = {
@@ -61,6 +74,8 @@ def _save_failure_artifact(
         "preview": preview,
         "reason": redact_secrets(reason),
     }
+    if prompt_path_str:
+        artifact["prompt_path"] = prompt_path_str
     return artifact, preview
 
 
@@ -196,19 +211,44 @@ def generate_validated_script(
                 feedback=feedback,
             )
         except (ValueError, ValidationError) as exc:
-            err = f"[invalid_json] {redact_secrets(str(exc))}"
-            raw_output = (
-                exc.raw_text
-                if isinstance(exc, ScriptParseError) and exc.raw_text
-                else (getattr(llm_provider, "last_raw_output", None) or str(exc))
+            is_truncated = isinstance(exc, ScriptTruncatedError) or bool(
+                getattr(exc, "truncated", False)
+                or getattr(llm_provider, "last_generation_truncated", False)
             )
+            tag = "truncated" if is_truncated else "invalid_json"
+            err = f"[{tag}] {redact_secrets(str(exc))}"
+            raw_output: str | None = (
+                exc.raw_text
+                if isinstance(exc, ScriptParseError) and exc.raw_text is not None
+                else getattr(llm_provider, "last_raw_output", None)
+            )
+            if raw_output is None:
+                raw_output = str(exc)
+
+            prompt_for_file: str | None = getattr(llm_provider, "last_prompt_used", None)
+            if (
+                prompt_for_file is None
+                and failure_dir is not None
+                and not (failure_dir / "_prompt.txt").exists()
+            ):
+                prompt_for_file = build_script_prompt(
+                    topic=topic_for_prompt,
+                    format_cfg=format_cfg,
+                    bible=config.character_bible,
+                    audience=config.settings.audience,
+                    language=topic.language,
+                    feedback=feedback,
+                    config_dir=config.config_dir,
+                )
+
             artifact, preview = _save_failure_artifact(
                 failure_dir=failure_dir,
                 topic_key=topic.topic_key,
                 attempt=attempt,
-                stage="parse",
+                stage=tag,
                 raw_text=raw_output,
                 reason=err,
+                prompt_text=prompt_for_file,
             )
             if artifact is not None:
                 failure_artifacts.append(artifact)
@@ -225,7 +265,7 @@ def generate_validated_script(
             attempt_errors.append(err)
             retry_items = (
                 [
-                    e if e.startswith("[") else f"[invalid_json] {redact_secrets(e)}"
+                    e if e.startswith("[") else f"[{tag}] {redact_secrets(e)}"
                     for e in exc.errors
                 ]
                 if isinstance(exc, ScriptParseError) and exc.errors
@@ -242,9 +282,8 @@ def generate_validated_script(
             recent_scripts=recent_scripts,
         )
         if not validation.passed:
-            raw_output = getattr(
-                llm_provider, "last_raw_output", None
-            ) or draft.model_dump_json(indent=2)
+            last_raw = getattr(llm_provider, "last_raw_output", None)
+            raw_output = last_raw if last_raw is not None else draft.model_dump_json(indent=2)
             primary_val_err = (
                 validation.hard_errors[0] if validation.hard_errors else "validation_failed"
             )
@@ -255,6 +294,7 @@ def generate_validated_script(
                 stage="validation",
                 raw_text=raw_output,
                 reason=primary_val_err,
+                prompt_text=prompt_used,
             )
             if artifact is not None:
                 failure_artifacts.append(artifact)
@@ -283,9 +323,10 @@ def generate_validated_script(
                 extra_review_flags=validation.review_flags,
             )
             if not safety.passed:
-                raw_output = getattr(
-                    llm_provider, "last_raw_output", None
-                ) or draft.model_dump_json(indent=2)
+                last_raw = getattr(llm_provider, "last_raw_output", None)
+                raw_output = (
+                    last_raw if last_raw is not None else draft.model_dump_json(indent=2)
+                )
                 primary_safety_err = safety.reasons[0] if safety.reasons else "safety_failed"
                 artifact, preview = _save_failure_artifact(
                     failure_dir=failure_dir,
@@ -294,6 +335,7 @@ def generate_validated_script(
                     stage="safety",
                     raw_text=raw_output,
                     reason=primary_safety_err,
+                    prompt_text=prompt_used,
                 )
                 if artifact is not None:
                     failure_artifacts.append(artifact)

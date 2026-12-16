@@ -13,6 +13,43 @@ from app.scripts.variety import StoredScriptRef, evaluate_variety
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
 _WORD_ALPHA_RE = re.compile(r"[a-zA-Z']+")
+PROMPT_EXAMPLE_LINES: tuple[str, ...] = (
+    "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
+    "Look, Luna! My tall block tower just wobbled!",
+)
+
+
+def _check_no_copied_example(draft: ScriptDraft) -> list[tuple[str, str]]:
+    """Reject scripts that copy format-example placeholder text verbatim."""
+    norm_examples = [" ".join(phrase.lower().split()) for phrase in PROMPT_EXAMPLE_LINES]
+    fields_to_check: list[tuple[str, str]] = [
+        ("title", draft.title),
+        ("hook", draft.hook),
+        ("lesson_or_fact", draft.lesson_or_fact),
+        ("description", draft.description),
+    ]
+    for scene in draft.scenes:
+        fields_to_check.append((f"scenes[{scene.scene_number - 1}].line", scene.line))
+        fields_to_check.append(
+            (f"scenes[{scene.scene_number - 1}].caption", scene.on_screen_caption)
+        )
+
+    errors: list[tuple[str, str]] = []
+    for field_name, text in fields_to_check:
+        norm_val = " ".join(text.lower().split())
+        if not norm_val:
+            continue
+        for example_norm, raw_phrase in zip(norm_examples, PROMPT_EXAMPLE_LINES, strict=True):
+            if example_norm in norm_val:
+                errors.append(
+                    (
+                        "copied_example",
+                        f"{field_name} copied the prompt format example verbatim "
+                        f"({raw_phrase!r}). Write original topic content instead.",
+                    )
+                )
+                break
+    return errors
 
 
 def find_blocklist_matches(text: str, terms: Sequence[str]) -> list[str]:
@@ -351,6 +388,9 @@ def validate_script_draft(
                     "Commercial brand reference detected: " + ", ".join(brand_hits),
                 )
             )
+
+    # 5b. Reject verbatim prompt example lines
+    tagged_errors.extend(_check_no_copied_example(draft))
 
     # 6. Variety guard (excluding character names & catchphrases; soft hook_type rule)
     variety_errors, max_sim, sim_title, hook_count = evaluate_variety(

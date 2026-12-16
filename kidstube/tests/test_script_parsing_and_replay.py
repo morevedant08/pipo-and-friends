@@ -32,8 +32,13 @@ from app.schemas.pipeline import (
     ScriptDraft,
     TopicCandidate,
 )
-from app.scripts.generator import generate_validated_script
-from app.scripts.parser import MOTION_EFFECT_CYCLE, ScriptParseError, parse_script_draft_json
+from app.scripts.generator import generate_validated_script, replay_raw_script
+from app.scripts.parser import (
+    MOTION_EFFECT_CYCLE,
+    ScriptParseError,
+    parse_script_draft_json,
+    redact_secrets,
+)
 from app.scripts.prompts import build_script_prompt
 
 
@@ -202,6 +207,9 @@ def test_system_prompt_omits_render_fields_and_shows_example_and_allowed_values(
     )
     assert '"motion_effect"' not in prompt
     assert "Complete valid example `scenes` item" in prompt
+    assert "<<<FORMAT_EXAMPLE_DO_NOT_COPY>>>" in prompt
+    assert "<<<END_FORMAT_EXAMPLE>>>" in prompt
+    assert "SAMPLE_ONLY" in prompt
     assert "curiosity_question" in prompt
     assert "naughty_grin" in prompt
     assert "festive_courtyard" in prompt
@@ -282,6 +290,11 @@ def test_batch_failure_saves_redacted_artifact_logs_and_checkpoint(
     failures_dir = out_dir / "failures"
     saved_files = sorted(failures_dir.glob("*_attempt*.txt"))
     assert len(saved_files) == 3
+    prompt_file = failures_dir / "_prompt.txt"
+    assert prompt_file.exists()
+    prompt_preview = prompt_file.read_text(encoding="utf-8")
+    assert 0 < len(prompt_preview) <= 200
+    assert "You are writing an original" in prompt_preview
 
     first_text = saved_files[0].read_text(encoding="utf-8")
     assert len(first_text) <= 4000
@@ -504,3 +517,117 @@ def test_setup_logging_prevents_duplicate_app_logs_with_third_party_root_handler
         root_logger.handlers = orig_handlers
 
     assert stdout_buf.getvalue().count("unique-line-check") == 1
+
+
+def test_parse_prompt_echo_example_first_fences_commas_truncated_and_missing_brace() -> (
+    None
+):
+    real_one = _valid_story_raw_dict()
+    real_two = _valid_story_raw_dict()
+    real_two["title"] = "Luna Counts Every Bright Star"
+
+    example_obj = {
+        "speaker": "pipo",
+        "line": "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
+        "caption": "SAMPLE ONLY",
+        "emotion": "surprised",
+        "location": "playroom",
+    }
+
+    # 1. Prompt echoed before assistant completion + example object before two full scripts
+    echoed_with_multi_blocks = (
+        "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n"
+        "user\nYou are writing an original Shorts script.\n"
+        "<<<FORMAT_EXAMPLE_DO_NOT_COPY>>>\n```json\n"
+        + json.dumps(example_obj, indent=2)
+        + "\n```\n<<<END_FORMAT_EXAMPLE>>>\n"
+        "assistant\n"
+        "Here is an example note:\n```json\n"
+        + json.dumps(example_obj, indent=2)
+        + "\n```\n"
+        "Draft 1:\n```json\n"
+        + json.dumps(real_one, indent=2)
+        + "\n```\nFinal script with trailing commas:\n```json\n"
+        + json.dumps(real_two, indent=2)
+        .replace('"#pipoandfriends"\n  ]', '"#pipoandfriends",\n  ]')
+        + "\n```\n"
+    )
+    parsed_last = parse_script_draft_json(echoed_with_multi_blocks)
+    assert parsed_last.title == "Luna Counts Every Bright Star"
+
+    # 2. Prompt echoed WITHOUT completion must NEVER parse example objects from the prompt
+    prompt_only = (
+        "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n"
+        "user\nYou are writing an original Shorts script.\n"
+        "### Hard Creative & Safety Rules\n"
+        + json.dumps(real_one)
+    )
+    with pytest.raises(ScriptParseError, match="only echoed prompt"):
+        parse_script_draft_json(prompt_only)
+
+    # 3. Missing leading prefill '{' brace (with nested '{...}' scenes intact)
+    raw_full = json.dumps(real_one, indent=2)
+    without_opening_brace = raw_full.lstrip()[1:]
+    assert not without_opening_brace.lstrip().startswith("{")
+    parsed_missing_brace = parse_script_draft_json(without_opening_brace)
+    assert parsed_missing_brace.title == real_one["title"]
+    assert len(parsed_missing_brace.scenes) == 4
+
+    # 4. Truncated mid-JSON output fails clearly
+    truncated_json = raw_full[: len(raw_full) // 2]
+    with pytest.raises(ScriptParseError, match="truncated|unclosed JSON"):
+        parse_script_draft_json(truncated_json)
+
+
+def test_failure_artifacts_strip_echoed_prompt_and_write_single_prompt_file(
+    test_config: ConfigBundle,
+    tmp_path: Path,
+) -> None:
+    echoed_bad = (
+        "system\nYou are Qwen, created by Alibaba Cloud.\n"
+        "user\nYou are writing an original Shorts script.\n"
+        "assistant\n"
+        '{"title": "Broken", "scenes": [{"speaker": "unknown_person"}]}'
+    )
+    good_raw = json.dumps(_valid_story_raw_dict())
+
+    fake_llm = _RawFakeLLM([echoed_bad, good_raw])
+    topic = TopicCandidate(
+        topic_key="echo_cleanup",
+        title="Cleanup Prompt Echo",
+        theme="Echo hygiene",
+        format_id="moral_mini_story",
+    )
+    failure_dir = tmp_path / "failures"
+    outcome = generate_validated_script(
+        topic=topic,
+        config=test_config,
+        llm_provider=fake_llm,
+        failure_dir=failure_dir,
+    )
+    assert outcome.attempt_number == 2
+    saved_completion = (failure_dir / "echo_cleanup_attempt1.txt").read_text(encoding="utf-8")
+    assert saved_completion == '{"title": "Broken", "scenes": [{"speaker": "unknown_person"}]}'
+    assert "You are Qwen" not in saved_completion
+
+    prompt_files = sorted(failure_dir.glob("*_prompt.txt"))
+    assert [p.name for p in prompt_files] == ["_prompt.txt"]
+    prompt_head = prompt_files[0].read_text(encoding="utf-8")
+    assert 0 < len(prompt_head) <= 200
+
+
+def test_kaggle_failure_fixtures_have_no_secrets_and_fail_prompt_only_replay(
+    test_config: ConfigBundle,
+) -> None:
+    fixtures_dir = Path(__file__).resolve().parent / "fixtures" / "kaggle_failures"
+    fixture_files = sorted(fixtures_dir.glob("*.txt"))
+    assert len(fixture_files) == 6
+
+    for fixture in fixture_files:
+        raw_text = fixture.read_text(encoding="utf-8")
+        assert redact_secrets(raw_text) == raw_text
+        res = replay_raw_script(raw_text, config=test_config)
+        assert res.passed is False
+        assert res.stage == "parse"
+        assert res.draft is None
+        assert any("only echoed prompt text" in err for err in res.parse_errors)

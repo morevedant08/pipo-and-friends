@@ -32,37 +32,41 @@ Preferred characters: {preferred_characters}
 ### Required JSON Output Schema
 Return ONLY a single valid JSON object (no commentary outside the JSON).
 
-Complete valid example `scenes` item:
+Complete valid example `scenes` item (FORMAT ONLY — DO NOT COPY):
+<<<FORMAT_EXAMPLE_DO_NOT_COPY>>>
 ```json
 {{
   "speaker": "pipo",
-  "line": "Look, Luna! My tall block tower just wobbled!",
-  "caption": "Wobbly tower!",
+  "line": "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
+  "caption": "SAMPLE ONLY",
   "emotion": "surprised",
   "location": "playroom"
 }}
 ```
+<<<END_FORMAT_EXAMPLE>>>
 
-Full JSON shape:
+Full JSON schema template (replace every placeholder with original topic content):
+<<<FORMAT_TEMPLATE_DO_NOT_COPY>>>
 ```json
 {{
-  "title": "Short kid-friendly title (5-100 chars)",
+  "title": "<WRITE_ORIGINAL_TITLE_5_TO_100_CHARS>",
   "format_id": "{format_id}",
   "language": "{language}",
-  "hook": "Opening 2-second hook line",
+  "hook": "<WRITE_ORIGINAL_2_SECOND_HOOK>",
   "hook_type": "curiosity_question",
   "scenes": [
     {{
       "speaker": "pipo",
-      "line": "Look, Luna! My tall block tower just wobbled!",
-      "caption": "Wobbly tower!",
-      "emotion": "surprised",
-      "location": "playroom"
+      "line": "<WRITE_ORIGINAL_DIALOGUE_DO_NOT_COPY_EXAMPLE>",
+      "caption": "<SHORT_CAPTION>",
+      "emotion": "happy",
+      "location": "garden"
     }}
   ],
-  "lesson": "Clear one-sentence positive lesson or verified simple kid fact",
-  "description": "1-2 sentence YouTube Shorts description",
+  "lesson": "<WRITE_ORIGINAL_POSITIVE_LESSON_OR_FACT>",
+  "description": "<WRITE_1_TO_2_SENTENCE_DESCRIPTION>",
   "hashtags": ["#PipoAndFriends", "#Shorts"]
 }}
 ```
+<<<END_FORMAT_TEMPLATE>>>
 Use 4 to 6 scenes and 2 to 6 hashtags. Keep style notes aligned with `{art_style_name}` (`{art_style_suffix}`).

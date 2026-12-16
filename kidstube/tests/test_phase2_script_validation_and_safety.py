@@ -24,6 +24,7 @@ from app.safety.checker import BasicFrameSafetyChecker, check_script_safety
 from app.schemas.config import AudienceSettings, CharacterBible, FormatConfig
 from app.schemas.pipeline import SafetyJudgeVerdict, ScriptDraft, TopicCandidate, VisualAsset
 from app.scripts.generator import ScriptRejectedError, generate_validated_script
+from app.scripts.validator import PROMPT_EXAMPLE_LINES, validate_script_draft
 from app.scripts.variety import compute_ngram_similarity, draft_to_ref
 
 
@@ -422,3 +423,24 @@ def test_llm_judge_fail_blocks_script_and_frame_safety_blocks_render(
     script_row = db_session.scalars(select(Script)).first()
     assert script_row is not None
     assert script_row.status == "rejected"
+
+
+@pytest.mark.parametrize("example_line", PROMPT_EXAMPLE_LINES)
+def test_copied_prompt_example_line_is_rejected(
+    test_config: ConfigBundle,
+    example_line: str,
+) -> None:
+    good = _good_draft(test_config, format_id="moral_mini_story", variant=0)
+    bad_scenes = list(good.scenes)
+    bad_scenes[0] = bad_scenes[0].model_copy(update={"line": example_line})
+    copied = good.model_copy(update={"scenes": bad_scenes})
+
+    topic = TopicCandidate(
+        topic_key="copied_ex",
+        title="Sharing Blocks",
+        theme="Sharing is fun",
+        format_id="moral_mini_story",
+    )
+    res = validate_script_draft(draft=copied, topic=topic, config=test_config)
+    assert res.passed is False
+    assert any(err.startswith("[copied_example]") for err in res.hard_errors)

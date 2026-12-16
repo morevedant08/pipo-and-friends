@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +12,25 @@ from app.providers.base import LLMProvider
 from app.schemas.config import AudienceSettings, CharacterBible, FormatConfig
 from app.schemas.pipeline import SafetyJudgeVerdict, ScriptDraft, TopicCandidate
 from app.scripts.parser import (
+    ScriptParseError,
+    ScriptTruncatedError,
     extract_json_object,
     parse_safety_verdict_json,
     parse_script_draft_json,
     strip_code_fences,
+    strip_echoed_prompt,
 )
 from app.scripts.prompts import build_script_prompt
 
 logger = get_logger(__name__)
 
+DEFAULT_SYSTEM_MESSAGE = (
+    "You are the head scriptwriter for the original children's educational YouTube Shorts "
+    "channel 'Pipo & Friends' (ages 4-7). Follow every rule strictly and output ONLY valid JSON."
+)
+
 __all__ = [
+    "DEFAULT_SYSTEM_MESSAGE",
     "LocalHF4BitLLMProvider",
     "extract_json_object",
     "parse_safety_verdict_json",
@@ -31,7 +40,7 @@ __all__ = [
 
 
 def _extract_generated_text(result: Any, prompt: str) -> str:
-    """Normalize outputs from HF pipelines, callables, or simple mock responses."""
+    """Normalize outputs from HF pipelines, callables, or mocks (completion only)."""
     if isinstance(result, str):
         text = result
     elif isinstance(result, list) and result:
@@ -58,7 +67,58 @@ def _extract_generated_text(result: Any, prompt: str) -> str:
 
     if text.startswith(prompt):
         text = text[len(prompt) :]
+    stripped, detected = strip_echoed_prompt(text)
+    if detected:
+        text = stripped
     return text.strip()
+
+
+def _extract_input_len(inputs: Any) -> int:
+    """Read prompt sequence length from `dict`, HuggingFace `BatchEncoding`, or attr objects."""
+    input_ids: Any = None
+    if isinstance(inputs, Mapping) and "input_ids" in inputs:
+        input_ids = inputs["input_ids"]
+    elif hasattr(inputs, "input_ids"):
+        input_ids = inputs.input_ids
+    if input_ids is None:
+        return 0
+    if hasattr(input_ids, "shape") and len(input_ids.shape) >= 2:
+        return int(input_ids.shape[1])
+    return len(input_ids[0])
+
+
+def _slice_new_tokens(outputs: Any, input_len: int) -> Any:
+    """Return ONLY newly generated token IDs (`output_ids[:, input_len:]`)."""
+    if hasattr(outputs, "shape") and len(outputs.shape) >= 2:
+        return outputs[:, input_len:][0]
+    row = outputs[0]
+    return row[input_len:] if input_len > 0 else row
+
+
+def _collect_eos_token_ids(model: Any, tokenizer: Any) -> set[int]:
+    eos_ids: set[int] = set()
+    candidates = [
+        getattr(tokenizer, "eos_token_id", None),
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, int):
+            eos_ids.add(candidate)
+        elif isinstance(candidate, (list, tuple, set)):
+            for item in candidate:
+                if isinstance(item, int):
+                    eos_ids.add(item)
+    return eos_ids
+
+
+def _restore_prefill(completion: str, prefill: str) -> str:
+    """Prepend `prefill` back when generation continued directly inside the prefilled token."""
+    cleaned = completion.strip()
+    if not prefill:
+        return cleaned
+    if cleaned.startswith(('"', "}")) and prefill == "{":
+        return prefill + cleaned
+    return cleaned
 
 
 class LocalHF4BitLLMProvider(LLMProvider):
@@ -77,8 +137,9 @@ class LocalHF4BitLLMProvider(LLMProvider):
         pipeline_fn: Callable[..., Any] | None = None,
         model: Any | None = None,
         tokenizer: Any | None = None,
-        max_new_tokens: int = 1200,
+        max_new_tokens: int = 1600,
         temperature: float = 0.7,
+        system_message: str = DEFAULT_SYSTEM_MESSAGE,
     ) -> None:
         self._model_id = model_id
         self._load_in_4bit = load_in_4bit
@@ -89,7 +150,10 @@ class LocalHF4BitLLMProvider(LLMProvider):
         self._tokenizer = tokenizer
         self._max_new_tokens = max_new_tokens
         self._temperature = temperature
+        self._system_message = system_message
         self.last_raw_output: str | None = None
+        self.last_prompt_used: str | None = None
+        self.last_generation_truncated: bool = False
 
     @property
     def provider_name(self) -> str:
@@ -148,22 +212,45 @@ class LocalHF4BitLLMProvider(LLMProvider):
             model_kwargs["quantization_config"] = quant_config
         self._model = AutoModelForCausalLM.from_pretrained(source, **model_kwargs)
 
-    def _format_chat_prompt(self, prompt: str) -> str:
+    def _format_chat_prompt(
+        self,
+        prompt: str,
+        *,
+        system_message: str | None = None,
+        assistant_prefill: str = "",
+    ) -> str:
+        sys_msg = self._system_message if system_message is None else system_message
         if self._tokenizer is not None and hasattr(self._tokenizer, "apply_chat_template"):
-            messages = [{"role": "user", "content": prompt}]
-            return str(
+            messages: list[dict[str, str]] = []
+            if sys_msg:
+                messages.append({"role": "system", "content": sys_msg})
+            messages.append({"role": "user", "content": prompt})
+            rendered = str(
                 self._tokenizer.apply_chat_template(
                     messages, tokenize=False, add_generation_prompt=True
                 )
             )
-        return prompt
+            return rendered + assistant_prefill
+        return prompt + assistant_prefill
 
-    def _run_text_generation(self, prompt: str, max_new_tokens: int | None = None) -> str:
+    def _run_text_generation(
+        self,
+        prompt: str,
+        max_new_tokens: int | None = None,
+        *,
+        assistant_prefill: str = "",
+        system_message: str | None = None,
+    ) -> str:
         self._ensure_backend()
+        self.last_generation_truncated = False
         token_limit = max_new_tokens or self._max_new_tokens
 
         if self._pipeline_fn is not None:
-            formatted = self._format_chat_prompt(prompt)
+            formatted = self._format_chat_prompt(
+                prompt,
+                system_message=system_message,
+                assistant_prefill=assistant_prefill,
+            )
             try:
                 raw = self._pipeline_fn(
                     formatted,
@@ -173,18 +260,20 @@ class LocalHF4BitLLMProvider(LLMProvider):
                 )
             except TypeError:
                 raw = self._pipeline_fn(formatted)
-            return _extract_generated_text(raw, formatted)
+            completion = _extract_generated_text(raw, formatted)
+            return _restore_prefill(completion, assistant_prefill)
 
         assert self._model is not None and self._tokenizer is not None
-        formatted = self._format_chat_prompt(prompt)
+        formatted = self._format_chat_prompt(
+            prompt,
+            system_message=system_message,
+            assistant_prefill=assistant_prefill,
+        )
         inputs = self._tokenizer(formatted, return_tensors="pt")
         if hasattr(self._model, "device") and hasattr(inputs, "to"):
             inputs = inputs.to(self._model.device)
-        prompt_len = (
-            len(inputs["input_ids"][0])
-            if isinstance(inputs, dict) and "input_ids" in inputs
-            else 0
-        )
+        input_len = _extract_input_len(inputs)
+
         gen_kwargs: dict[str, Any] = {
             "max_new_tokens": token_limit,
             "do_sample": self._temperature > 0,
@@ -192,11 +281,19 @@ class LocalHF4BitLLMProvider(LLMProvider):
         if self._temperature > 0:
             gen_kwargs["temperature"] = self._temperature
         outputs = self._model.generate(**inputs, **gen_kwargs)
-        token_ids = outputs[0]
-        if prompt_len and len(token_ids) > prompt_len:
-            token_ids = token_ids[prompt_len:]
-        decoded = str(self._tokenizer.decode(token_ids, skip_special_tokens=True))
-        return decoded.strip()
+
+        new_tokens = _slice_new_tokens(outputs, input_len)
+        gen_count = int(new_tokens.shape[0]) if hasattr(new_tokens, "shape") else len(new_tokens)
+        last_tok: int | None = None
+        if gen_count > 0:
+            raw_last = new_tokens[-1]
+            last_tok = int(raw_last.item() if hasattr(raw_last, "item") else raw_last)
+        eos_ids = _collect_eos_token_ids(self._model, self._tokenizer)
+        stopped_by_eos = last_tok is not None and last_tok in eos_ids
+        self.last_generation_truncated = bool(gen_count >= token_limit and not stopped_by_eos)
+
+        decoded = str(self._tokenizer.decode(new_tokens, skip_special_tokens=True))
+        return _restore_prefill(decoded, assistant_prefill)
 
     def generate_script(
         self,
@@ -208,6 +305,8 @@ class LocalHF4BitLLMProvider(LLMProvider):
         feedback: str | None = None,
     ) -> tuple[ScriptDraft, str]:
         self.last_raw_output = None
+        self.last_prompt_used = None
+        self.last_generation_truncated = False
         prompt = build_script_prompt(
             topic=topic,
             format_cfg=format_cfg,
@@ -217,14 +316,25 @@ class LocalHF4BitLLMProvider(LLMProvider):
             feedback=feedback,
             config_dir=self._config_dir,
         )
-        raw_output = self._run_text_generation(prompt)
+        self.last_prompt_used = prompt
+        raw_output = self._run_text_generation(prompt, assistant_prefill="{")
         self.last_raw_output = raw_output
-        draft = parse_script_draft_json(
-            raw_output,
-            bible=bible,
-            expected_format_id=format_cfg.id,
-            config_dir=self._config_dir,
-        )
+        try:
+            draft = parse_script_draft_json(
+                raw_output,
+                bible=bible,
+                expected_format_id=format_cfg.id,
+                config_dir=self._config_dir,
+            )
+        except ScriptParseError as exc:
+            if self.last_generation_truncated:
+                raise ScriptTruncatedError(
+                    f"Generation stopped at max_new_tokens={self._max_new_tokens} "
+                    f"(truncated): {exc}",
+                    raw_text=raw_output,
+                    errors=[str(exc)],
+                ) from exc
+            raise
         logger.info(
             "LocalHF4BitLLMProvider generated script '%s' (%d words, %.1fs est)",
             draft.title,
@@ -250,5 +360,9 @@ class LocalHF4BitLLMProvider(LLMProvider):
         audience: AudienceSettings,
         judge_prompt: str,
     ) -> SafetyJudgeVerdict:
-        raw_output = self._run_text_generation(judge_prompt, max_new_tokens=320)
+        raw_output = self._run_text_generation(
+            judge_prompt,
+            max_new_tokens=320,
+            assistant_prefill="{",
+        )
         return parse_safety_verdict_json(raw_output)

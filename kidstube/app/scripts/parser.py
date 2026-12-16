@@ -230,13 +230,38 @@ _LOCATION_SYNONYMS = {
 }
 
 
+_PROMPT_END_MARKER = "Keep style notes aligned with"
+_PREFILL_KEY_RE = re.compile(r'^\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:')
+_REQUIRED_SCRIPT_FIELDS = ("title", "hook", "scenes", "description", "hashtags")
+
+
 class ScriptParseError(ValueError):
     """Raised when raw LLM script output cannot be parsed or normalized."""
 
-    def __init__(self, message: str, raw_text: str = "", errors: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        raw_text: str = "",
+        errors: list[str] | None = None,
+        *,
+        truncated: bool = False,
+    ) -> None:
         self.raw_text = raw_text
         self.errors = list(errors or [message])
+        self.truncated = truncated
         super().__init__(message)
+
+
+class ScriptTruncatedError(ScriptParseError):
+    """Raised when generation hit `max_new_tokens` and produced incomplete output."""
+
+    def __init__(
+        self,
+        message: str,
+        raw_text: str = "",
+        errors: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, raw_text=raw_text, errors=errors, truncated=True)
 
 
 def redact_secrets(text: str) -> str:
@@ -264,12 +289,106 @@ def _slug_norm(raw: Any) -> str:
 
 
 def strip_code_fences(raw_text: str) -> str:
-    """Strip markdown code fences if present, keeping the fenced body."""
-    stripped = raw_text.strip()
-    match = _CODE_FENCE_RE.search(stripped)
-    if match:
-        return match.group(1).strip()
-    return stripped
+    """Discard markdown code fence markers while preserving all blocks inside and outside."""
+    cleaned = re.sub(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?", "", raw_text)
+    return cleaned.replace("```", "").strip()
+
+
+def strip_echoed_prompt(raw_text: str) -> tuple[str, bool]:
+    """Return `(completion_only, prompt_was_detected)` without ever returning prompt text."""
+    for marker in ("<|im_start|>assistant", "<|assistant|>", "[/INST]"):
+        pos = raw_text.rfind(marker)
+        if pos != -1:
+            after = raw_text[pos + len(marker) :].lstrip("\r\n")
+            return after, True
+
+    turn_match: re.Match[str] | None = None
+    for match in re.finditer(r"(?m)^assistant[ \t]*\r?$", raw_text):
+        turn_match = match
+    if turn_match is not None:
+        after = raw_text[turn_match.end() :].lstrip("\r\n")
+        return after, True
+
+    stripped_leading = raw_text.lstrip()
+    looks_like_prompt = stripped_leading.startswith(
+        (
+            "system\nYou are ",
+            "system\r\nYou are ",
+            "You are writing an original ",
+        )
+    ) or "### Hard Creative & Safety Rules" in raw_text
+
+    if looks_like_prompt:
+        end_pos = raw_text.rfind(_PROMPT_END_MARKER)
+        if end_pos != -1:
+            nl_pos = raw_text.find("\n", end_pos)
+            if nl_pos == -1:
+                return "", True
+            return raw_text[nl_pos + 1 :].lstrip("\r\n"), True
+        return "", True
+
+    return raw_text, False
+
+
+def _scan_balanced_json_objects(text: str) -> tuple[list[str], bool, bool]:
+    """Scan `text` for all top-level balanced `{...}` spans plus unclosed/unmatched brace flags."""
+    objects: list[str] = []
+    depth = 0
+    in_string = False
+    escaped = False
+    start_idx = -1
+    unmatched_close = False
+
+    for idx, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            if depth == 0:
+                start_idx = idx
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                unmatched_close = True
+            else:
+                depth -= 1
+                if depth == 0 and start_idx != -1:
+                    objects.append(text[start_idx : idx + 1])
+                    start_idx = -1
+
+    has_unclosed = depth > 0
+    return objects, has_unclosed, unmatched_close
+
+
+def extract_all_json_objects(raw_text: str) -> tuple[list[str], bool]:
+    """Find all balanced JSON objects in completion text, handling missing leading `{`."""
+    cleaned = strip_code_fences(raw_text)
+    if not cleaned:
+        return [], False
+
+    candidates: list[str] = []
+    # If completion begins directly inside an object ("key": ...) because prefill "{" was consumed,
+    # try prepending "{" so the root object balances as one candidate rather than only inner scenes.
+    has_unclosed = False
+    if _PREFILL_KEY_RE.match(cleaned) and not cleaned.lstrip().startswith("{"):
+        pref_objs, pref_unclosed, _ = _scan_balanced_json_objects("{" + cleaned)
+        candidates.extend(pref_objs)
+        has_unclosed = has_unclosed or pref_unclosed
+
+    objs, raw_unclosed, _ = _scan_balanced_json_objects(cleaned)
+    for obj in objs:
+        if obj not in candidates:
+            candidates.append(obj)
+    has_unclosed = has_unclosed or raw_unclosed
+    return candidates, has_unclosed
 
 
 def strip_trailing_commas(json_text: str) -> str:
@@ -312,43 +431,23 @@ def strip_trailing_commas(json_text: str) -> str:
 
 
 def extract_json_object(raw_text: str) -> str:
-    """Extract the outermost JSON object from raw LLM output."""
-    cleaned = strip_code_fences(raw_text)
-    if cleaned.startswith("{") and cleaned.endswith("}"):
-        return cleaned
-
-    start = cleaned.find("{")
-    if start == -1:
+    """Extract the outermost balanced JSON object (taking the last if several exist)."""
+    completion, prompt_detected = strip_echoed_prompt(raw_text)
+    if prompt_detected and not completion.strip():
         raise ScriptParseError(
-            "LLM output did not contain a JSON object ('{...}').",
+            "LLM output contained only echoed prompt text (no model completion found).",
             raw_text=raw_text,
         )
-
-    depth = 0
-    in_string = False
-    escaped = False
-    for idx in range(start, len(cleaned)):
-        ch = cleaned[idx]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-
-        if ch == '"':
-            in_string = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return cleaned[start : idx + 1]
-
+    objects, has_unclosed = extract_all_json_objects(completion)
+    if objects:
+        return objects[-1]
+    if has_unclosed:
+        raise ScriptParseError(
+            "LLM output contained an unclosed JSON object ('{...').",
+            raw_text=raw_text,
+        )
     raise ScriptParseError(
-        "LLM output contained an unclosed JSON object ('{...').",
+        "LLM output did not contain a JSON object ('{...}').",
         raw_text=raw_text,
     )
 
@@ -465,38 +564,22 @@ def _normalize_hook_type(raw_hook_type: Any) -> str | None:
     return _HOOK_SYNONYMS.get(norm)
 
 
-def parse_script_draft_json(
-    raw_text: str,
+def _validate_script_payload_candidate(
+    payload: dict[str, Any],
     *,
-    bible: CharacterBible | None = None,
-    assets: AssetsConfig | None = None,
-    expected_format_id: str | None = None,
-    config_dir: Path | None = None,
-) -> ScriptDraft:
-    """Extract, strip fences/trailing commas, normalize story fields, and parse ScriptDraft."""
-    default_bible, default_assets = _load_default_bible_and_assets(
-        str(config_dir) if config_dir else None
-    )
-    active_bible = bible or default_bible
-    active_assets = assets or default_assets
+    raw_text: str,
+    active_bible: CharacterBible,
+    active_assets: AssetsConfig,
+    expected_format_id: str | None,
+) -> tuple[ScriptDraft | None, list[str], bool]:
+    """Normalize and Pydantic-validate one decoded JSON object as a full ScriptDraft."""
     allowed_emotions = get_allowed_emotions(active_assets)
     allowed_locations = get_allowed_locations(active_assets)
     allowed_speakers = sorted(active_bible.character_ids())
 
-    json_str = extract_json_object(raw_text)
-    cleaned_json = strip_trailing_commas(json_str)
-    try:
-        payload = json.loads(cleaned_json)
-    except json.JSONDecodeError as exc:
-        raise ScriptParseError(
-            f"Invalid JSON from LLM: {exc.msg} at line {exc.lineno}, col {exc.colno}.",
-            raw_text=raw_text,
-        ) from exc
-
-    if not isinstance(payload, dict):
-        raise ScriptParseError("LLM JSON root must be a JSON object.", raw_text=raw_text)
-
     data = dict(payload)
+    looks_like_full_script = "scenes" in data or ("title" in data and "hook" in data)
+
     # Normalize top-level story aliases and strip render extras
     if "lesson_or_fact" not in data and "lesson" in data:
         data["lesson_or_fact"] = data.pop("lesson")
@@ -623,11 +706,7 @@ def parse_script_draft_json(
         data["estimated_duration_sec"] = round(max(30.0, min(60.0, words / 2.2)), 1)
 
     if field_errors:
-        raise ScriptParseError(
-            "Script JSON had invalid field value(s): " + "; ".join(field_errors),
-            raw_text=raw_text,
-            errors=field_errors,
-        )
+        return None, field_errors, looks_like_full_script
 
     try:
         draft = ScriptDraft.model_validate(data)
@@ -640,13 +719,108 @@ def parse_script_draft_json(
             if len(got_repr) > 80:
                 got_repr = got_repr[:77] + "..."
             issues.append(f"{loc}: got {got_repr} ({err['msg']})")
-        raise ScriptParseError(
-            "Script JSON failed schema validation: " + "; ".join(issues),
-            raw_text=raw_text,
-            errors=issues,
-        ) from exc
+        return None, issues, looks_like_full_script
 
-    return assign_render_defaults(draft)
+    # Reject objects that do not include every required top-level full-script field
+    for req_field in _REQUIRED_SCRIPT_FIELDS:
+        if not getattr(draft, req_field, None):
+            return None, [f"{req_field}: missing required full-script field."], True
+    if not draft.lesson_or_fact.strip():
+        return None, ["lesson_or_fact: missing required full-script field."], True
+
+    return assign_render_defaults(draft), [], True
+
+
+def parse_script_draft_json(
+    raw_text: str,
+    *,
+    bible: CharacterBible | None = None,
+    assets: AssetsConfig | None = None,
+    expected_format_id: str | None = None,
+    config_dir: Path | None = None,
+) -> ScriptDraft:
+    """Strip echoed prompt/fences, scan all balanced JSON objects, and validate last full script."""
+    default_bible, default_assets = _load_default_bible_and_assets(
+        str(config_dir) if config_dir else None
+    )
+    active_bible = bible or default_bible
+    active_assets = assets or default_assets
+
+    completion_text, prompt_detected = strip_echoed_prompt(raw_text)
+    if prompt_detected and not completion_text.strip():
+        raise ScriptParseError(
+            "LLM output contained only echoed prompt text (no model completion found).",
+            raw_text=raw_text,
+        )
+
+    candidates, has_unclosed = extract_all_json_objects(completion_text)
+    if not candidates:
+        if has_unclosed:
+            raise ScriptParseError(
+                "LLM output contained an unclosed/truncated JSON object ('{...').",
+                raw_text=raw_text,
+            )
+        raise ScriptParseError(
+            "LLM output did not contain a JSON object ('{...}').",
+            raw_text=raw_text,
+        )
+
+    valid_drafts: list[ScriptDraft] = []
+    fullish_failures: list[list[str]] = []
+    other_failures: list[list[str]] = []
+
+    for candidate in candidates:
+        cleaned_json = strip_trailing_commas(candidate)
+        try:
+            payload = json.loads(cleaned_json)
+        except json.JSONDecodeError as exc:
+            other_failures.append(
+                [f"Invalid JSON from LLM: {exc.msg} at line {exc.lineno}, col {exc.colno}."]
+            )
+            continue
+
+        if not isinstance(payload, dict):
+            other_failures.append(["LLM JSON root must be a JSON object."])
+            continue
+
+        draft, errors, looks_full = _validate_script_payload_candidate(
+            payload,
+            raw_text=raw_text,
+            active_bible=active_bible,
+            active_assets=active_assets,
+            expected_format_id=expected_format_id,
+        )
+        if draft is not None:
+            valid_drafts.append(draft)
+        elif errors:
+            if looks_full:
+                fullish_failures.append(errors)
+            else:
+                other_failures.append(errors)
+
+    if valid_drafts:
+        return valid_drafts[-1]
+
+    if fullish_failures:
+        chosen_errors = fullish_failures[-1]
+        raise ScriptParseError(
+            "Script JSON failed schema/field validation: " + "; ".join(chosen_errors),
+            raw_text=raw_text,
+            errors=chosen_errors,
+        )
+
+    chosen_errors = (
+        other_failures[-1]
+        if other_failures
+        else ["LLM JSON candidates did not contain a valid full script."]
+    )
+    if has_unclosed and not other_failures:
+        chosen_errors = ["LLM output contained an unclosed/truncated JSON object ('{...')."]
+    raise ScriptParseError(
+        "; ".join(chosen_errors),
+        raw_text=raw_text,
+        errors=chosen_errors,
+    )
 
 
 def parse_safety_verdict_json(raw_text: str) -> SafetyJudgeVerdict:
