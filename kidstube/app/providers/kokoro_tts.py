@@ -258,8 +258,10 @@ class KokoroTTSProvider(TTSProvider):
             from kokoro import KPipeline
         except ImportError as exc:
             raise RuntimeError(
-                "Missing optional [kaggle] dependencies required for 'kokoro' TTS "
-                "(kokoro, soundfile, numpy, torch). Install them with: pip install -e '.[kaggle]'"
+                "Missing optional [kaggle] / Kokoro dependencies required for 'kokoro' TTS "
+                "(kokoro, misaki, soundfile, numpy, torch). Install: pip install -e '.[kaggle]' "
+                "and pip install --ignore-requires-python 'kokoro>=0.9.4' 'misaki[en]>=0.9.4' "
+                "soundfile"
             ) from exc
 
         repo_id = self._resolve_repo_or_local_dir()

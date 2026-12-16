@@ -43,12 +43,17 @@ pip install -e ".[dev]"
 # Optional on Mac: install Kaggle CLI tooling (`kaggle` + `six`) for push/status/fetch
 # pip install -e ".[tools]"
 
-# On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, kokoro, diffusers, rembg)
+# On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, diffusers, rembg)
 # pip install -e ".[kaggle]"
+# Note [kokoro]: `kokoro>=0.9.4` and `misaki 0.9.4` cap Requires-Python at <3.13, so they are
+# excluded from `[kaggle]` and installed separately on Kaggle's Python 3.13 runtime:
+# pip install --ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile
 
 # Copy environment template (mock providers require zero API keys)
 cp .env.example .env
 ```
+
+> **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, which causes `pip install -e ".[kaggle]"` to fail on Kaggle (Python 3.13). Therefore `kokoro` is excluded from `[kaggle]` in `pyproject.toml`, and `kaggle/run_batch_kaggle.py` / `kaggle/pipo_friends_batch.ipynb` install dependencies in two steps (`-e .[kaggle]`, then `--ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile`) followed by a preflight check before model downloads.
 
 ---
 

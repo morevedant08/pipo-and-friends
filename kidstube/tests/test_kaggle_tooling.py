@@ -341,3 +341,211 @@ def test_notebook_private_repo_clone_uses_secret_and_cleans_remote(
     fail_cap = capsys.readouterr()
     assert secret_token not in fail_cap.out
     assert secret_token not in fail_cap.err
+
+
+def test_pyproject_excludes_kokoro_from_kaggle_and_documents_reason() -> None:
+    pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    kaggle_deps = pyproject["project"]["optional-dependencies"]["kaggle"]
+    assert not any(dep.lower().startswith("kokoro") for dep in kaggle_deps)
+    assert any(dep.lower().startswith("diffusers") for dep in kaggle_deps)
+    assert any(dep.lower().startswith("soundfile") for dep in kaggle_deps)
+
+    readme = (PACKAGE_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "[kokoro]" in readme
+    assert "3.13" in readme
+    assert "--ignore-requires-python" in readme
+
+
+def test_kaggle_two_step_install_preserves_cuda_torch_and_shows_last_40_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
+    install_deps = ns["install_kaggle_dependencies"]
+
+    # Fake preinstalled CUDA torch + modern transformers
+    fake_torch = ModuleType("torch")
+    fake_torch.__version__ = "2.6.0+cu124"  # type: ignore[attr-defined]
+    fake_torch.version = ModuleType("torch.version")  # type: ignore[attr-defined]
+    fake_torch.version.cuda = "12.4"  # type: ignore[attr-defined]
+    fake_cuda = ModuleType("torch.cuda")
+    fake_cuda.is_available = lambda: True  # type: ignore[attr-defined]
+    fake_torch.cuda = fake_cuda  # type: ignore[attr-defined]
+
+    fake_trf = ModuleType("transformers")
+    fake_trf.__version__ = "4.48.1"  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", fake_trf)
+
+    fake_vers = {"torch": "2.6.0+cu124", "transformers": "4.48.1"}
+    import importlib.metadata as importlib_meta
+
+    real_meta_version = importlib_meta.version
+
+    def _fake_version(name: str) -> str:
+        if name in fake_vers:
+            return fake_vers[name]
+        return real_meta_version(name)
+
+    monkeypatch.setattr(importlib_meta, "version", _fake_version)
+
+    pip_calls: list[list[str]] = []
+
+    def _ok_pip(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        pip_calls.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="Successfully processed deps\n", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", _ok_pip)
+    status = install_deps(tmp_path)
+    assert status["torch_ok"] is True
+    assert status["transformers_ok"] is True
+
+    # Two-step install without -q and without reinstalling torch
+    assert len(pip_calls) == 2
+    assert "-q" not in pip_calls[0]
+    assert pip_calls[0][-2:] == ["-e", ".[kaggle]"]
+    assert "-q" not in pip_calls[1]
+    assert "--ignore-requires-python" in pip_calls[1]
+    assert "kokoro>=0.9.4" in pip_calls[1]
+    assert "misaki[en]>=0.9.4" in pip_calls[1]
+    assert "soundfile" in pip_calls[1]
+
+    out_text = capsys.readouterr().out
+    assert "Keeping preinstalled CUDA torch 2.6.0+cu124" in out_text
+    assert "Keeping preinstalled transformers 4.48.1" in out_text
+
+    # Failure shows LAST 40 lines and redacts tokens
+    pip_calls.clear()
+    monkeypatch.setenv("HF_TOKEN", "hf_super_secret_install_tok")
+    noisy_lines = [f"pip_log_line_{i}" for i in range(1, 59)]
+    noisy_lines.append("error with hf_super_secret_install_tok and KGAT_bad_tok")
+    noisy_lines.append("pip_log_line_60")
+
+    def _fail_pip(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, stdout="\n".join(noisy_lines), stderr=None)
+
+    monkeypatch.setattr(subprocess, "run", _fail_pip)
+    with pytest.raises(RuntimeError) as fail_exc:
+        install_deps(tmp_path)
+    err_msg = str(fail_exc.value)
+    assert "Last 40 lines of pip output" in err_msg
+    assert "pip_log_line_60" in err_msg
+    assert "pip_log_line_21" in err_msg
+    assert "pip_log_line_20\n" not in err_msg
+    assert "hf_super_secret_install_tok" not in err_msg
+    assert "KGAT_bad_tok" not in err_msg
+
+
+def test_preflight_upgrades_old_diffusers_and_reports_all_failing_imports(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import builtins
+    import importlib.metadata as importlib_meta
+
+    ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
+    preflight = ns["preflight_check"]
+
+    fake_torch = ModuleType("torch")
+    fake_torch.__version__ = "2.6.0+cu124"  # type: ignore[attr-defined]
+    fake_torch.version = ModuleType("torch.version")  # type: ignore[attr-defined]
+    fake_torch.version.cuda = "12.4"  # type: ignore[attr-defined]
+    fake_cuda = ModuleType("torch.cuda")
+    fake_cuda.is_available = lambda: True  # type: ignore[attr-defined]
+    fake_cuda.device_count = lambda: 1  # type: ignore[attr-defined]
+    fake_cuda.get_device_name = lambda _idx: "Tesla T4"  # type: ignore[attr-defined]
+    fake_cuda.get_device_properties = lambda _idx: type(  # type: ignore[attr-defined]
+        "_Props", (), {"total_memory": 15 * (1024**3)}
+    )()
+    fake_torch.cuda = fake_cuda  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    fake_kokoro = ModuleType("kokoro")
+    fake_kokoro.KPipeline = object  # type: ignore[attr-defined]
+    fake_trf = ModuleType("transformers")
+    fake_trf.AutoModelForCausalLM = object  # type: ignore[attr-defined]
+    fake_trf.AutoTokenizer = object  # type: ignore[attr-defined]
+    fake_trf.BitsAndBytesConfig = object  # type: ignore[attr-defined]
+    fake_rembg = ModuleType("rembg")
+    fake_rembg.new_session = object  # type: ignore[attr-defined]
+    fake_rembg.remove = object  # type: ignore[attr-defined]
+    old_diffusers = ModuleType("diffusers")  # Too old: lacks Flux2KleinPipeline
+
+    monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
+    monkeypatch.setitem(sys.modules, "transformers", fake_trf)
+    monkeypatch.setitem(sys.modules, "rembg", fake_rembg)
+    monkeypatch.setitem(sys.modules, "diffusers", old_diffusers)
+
+    fake_vers = {
+        "torch": "2.6.0+cu124",
+        "transformers": "4.48.1",
+        "diffusers": "0.33.0",
+        "accelerate": "1.2.0",
+        "bitsandbytes": "0.45.0",
+        "kokoro": "0.9.4",
+        "misaki": "0.9.4",
+    }
+    monkeypatch.setattr(
+        importlib_meta,
+        "version",
+        lambda name: fake_vers[name]
+        if name in fake_vers
+        else (_ for _ in ()).throw(importlib_meta.PackageNotFoundError(name)),
+    )
+
+    upgrade_cmds: list[list[str]] = []
+
+    def _fake_upgrade_diffusers(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        upgrade_cmds.append(cmd)
+        new_diffusers = ModuleType("diffusers")
+        new_diffusers.Flux2KleinPipeline = object  # type: ignore[attr-defined]
+        sys.modules["diffusers"] = new_diffusers
+        fake_vers["diffusers"] = "0.37.0"
+        return subprocess.CompletedProcess(cmd, 0, stdout="Upgraded diffusers-0.37.0", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_upgrade_diffusers)
+
+    info = preflight(mode="assets", project_dir=tmp_path)
+    assert len(upgrade_cmds) == 1
+    assert upgrade_cmds[0][-3:] == ["--upgrade-strategy", "only-if-needed", "diffusers"]
+    assert info["gpus"][0]["name"] == "Tesla T4"
+    assert info["versions"]["diffusers"] == "0.37.0"
+
+    out_text = capsys.readouterr().out
+    assert "Tesla T4" in out_text
+    assert "15.00 GiB" in out_text
+    expected_pkgs = (
+        "torch",
+        "transformers",
+        "diffusers",
+        "accelerate",
+        "bitsandbytes",
+        "kokoro",
+        "misaki",
+    )
+    for pkg in expected_pkgs:
+        assert f"- {pkg}:" in out_text
+
+    # Failure case: ALL 4 imports fail -> ONE summary error lists every failing import
+    for mod in ("kokoro", "diffusers", "transformers", "rembg"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    fake_vers.clear()
+
+    real_import = builtins.__import__
+
+    def _all_fail_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in {"kokoro", "diffusers", "transformers", "rembg"}:
+            raise ImportError(f"missing {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _all_fail_import)
+    with pytest.raises(RuntimeError) as summary_exc:
+        preflight(mode="assets", project_dir=tmp_path)
+
+    msg = str(summary_exc.value)
+    assert "4 import check(s) failed" in msg
+    assert "kokoro (KPipeline)" in msg
+    assert "diffusers (Flux2KleinPipeline)" in msg
+    assert "transformers (" in msg
+    assert "rembg (new_session, remove)" in msg

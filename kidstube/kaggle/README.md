@@ -32,7 +32,8 @@ To keep your Mac lightly loaded, heavy AI generation and FFmpeg rendering run on
      kidstube kaggle push --mode assets
      kidstube kaggle status
      ```
-   - Kaggle installs `[kaggle]` + `ffmpeg` + `espeak-ng`, runs `build-assets`, and saves pending PNGs + `manifest.json` to `/kaggle/working/kidstube_assets/`.
+   - Kaggle runs system setup (`ffmpeg`, `espeak-ng`), a two-step Python install (`pip install -e .[kaggle]` preserving preinstalled CUDA `torch` and current `transformers`, followed by `pip install --ignore-requires-python "kokoro>=0.9.4" "misaki[en]>=0.9.4" soundfile`), and a preflight import/GPU check before downloading models, then runs `build-assets` into `/kaggle/working/kidstube_assets/`.
+     > **`[kokoro]` note:** `kokoro>=0.9.4` and `misaki 0.9.4` declare `Requires-Python <3.13`, so `kokoro` is kept out of `[kaggle]` in `pyproject.toml` to prevent Kaggle Python 3.13 installs from failing.
 2. **Stage 2 — Fetch, Curate & Commit on Mac**:
    ```bash
    kidstube fetch

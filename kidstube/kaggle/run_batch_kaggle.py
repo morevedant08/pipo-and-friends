@@ -9,11 +9,17 @@
 # - **Image Assets Only**: `black-forest-labs/FLUX.2-klein-4B` (T4 fp16 + CPU offload)
 
 # %%
+import importlib
+import importlib.metadata
 import json
 import os
+import platform
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 # Explicit two-stage Kaggle workflow:
 #   MODE=assets -> generates pending character cutouts + backgrounds into /kaggle/working
@@ -40,6 +46,52 @@ MODELS_DIR = WORKING_ROOT / "models"
 ASSETS_OUT_DIR = WORKING_ROOT / "kidstube_assets"
 BATCH_OUT_DIR = WORKING_ROOT / "kidstube_batch"
 
+MIN_TORCH_VERSION = (2, 4, 0)
+MIN_TRANSFORMERS_VERSION = (4, 46, 0)
+PIP_FAILURE_TAIL_LINES = 40
+_SECRET_TOKEN_RE = re.compile(
+    r"(KGAT_[A-Za-z0-9._-]+|hf_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
+)
+
+
+def _redact_secrets(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Redact API/Git tokens from logs and subprocess error messages."""
+    cleaned = _SECRET_TOKEN_RE.sub("***REDACTED***", text)
+    for sec in extra_secrets:
+        if sec:
+            cleaned = cleaned.replace(sec, "***")
+    for env_key in ("HF_TOKEN", "GITHUB_TOKEN", "KAGGLE_API_TOKEN", "KAGGLE_KEY"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            cleaned = cleaned.replace(val, "***")
+    return cleaned
+
+
+def _parse_version_tuple(raw_version: str | None) -> tuple[int, ...]:
+    """Parse leading numeric version components (e.g. '2.6.0+cu124' -> (2, 6, 0))."""
+    if not raw_version:
+        return ()
+    match = re.match(r"^\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?", raw_version)
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.groups() if part is not None)
+
+
+def _pkg_version(dist_name: str) -> str | None:
+    """Return installed package version or None if missing."""
+    try:
+        return importlib.metadata.version(dist_name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _version_at_least(raw_version: str | None, minimum: tuple[int, ...]) -> bool:
+    parsed = _parse_version_tuple(raw_version)
+    if not parsed:
+        return False
+    padded = parsed + (0,) * max(0, len(minimum) - len(parsed))
+    return padded[: len(minimum)] >= minimum
+
 
 def run_cmd(
     cmd: list[str],
@@ -47,10 +99,7 @@ def run_cmd(
     env: dict[str, str] | None = None,
     secrets: tuple[str, ...] = (),
 ) -> None:
-    safe_cmd = list(cmd)
-    for sec in secrets:
-        if sec:
-            safe_cmd = [part.replace(sec, "***") for part in safe_cmd]
+    safe_cmd = [_redact_secrets(part, secrets) for part in cmd]
     print("+", " ".join(safe_cmd))
 
     has_secrets = any(bool(s) for s in secrets)
@@ -63,14 +112,47 @@ def run_cmd(
         check=False,
     )
     if proc.returncode != 0:
-        detail = f"{proc.stderr or ''}\n{proc.stdout or ''}".strip() if has_secrets else ""
-        for sec in secrets:
-            if sec:
-                detail = detail.replace(sec, "***")
+        detail = (
+            _redact_secrets(f"{proc.stderr or ''}\n{proc.stdout or ''}".strip(), secrets)
+            if has_secrets
+            else ""
+        )
         msg = f"Command failed (code {proc.returncode}): {' '.join(safe_cmd)}"
         if detail:
             msg = f"{msg}\n{detail}"
         raise RuntimeError(msg)
+
+
+def run_pip_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """Run pip without -q, keep token redaction, and show LAST 40 lines on failure."""
+    safe_cmd = [_redact_secrets(part, secrets) for part in cmd]
+    print("+", " ".join(safe_cmd))
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    output = _redact_secrets(proc.stdout or "", secrets)
+    lines = output.splitlines()
+    if proc.returncode != 0:
+        tail = "\n".join(lines[-PIP_FAILURE_TAIL_LINES:])
+        shown = min(len(lines), PIP_FAILURE_TAIL_LINES)
+        raise RuntimeError(
+            f"pip failed (code {proc.returncode}): {' '.join(safe_cmd)}\n"
+            f"--- Last {shown} lines of pip output ---\n{tail}"
+        )
+    if output.strip():
+        print(output.rstrip())
+    return output
 
 
 def get_optional_kaggle_secret(secret_name: str, *, check_env: bool = True) -> str | None:
@@ -164,6 +246,274 @@ def sync_git_repo(repo_url: str, repo_branch: str, repo_dir: Path) -> None:
         clone_url = repo_url
 
 
+def inspect_torch_and_transformers() -> dict[str, Any]:
+    """Inspect preinstalled torch (with CUDA status) and transformers versions."""
+    torch_ver = _pkg_version("torch")
+    cuda_ver: str | None = None
+    has_cuda = False
+    try:
+        import torch
+
+        torch_ver = getattr(torch, "__version__", torch_ver)
+        cuda_ver = getattr(getattr(torch, "version", None), "cuda", None)
+        cuda_avail = bool(hasattr(torch, "cuda") and torch.cuda.is_available())
+        has_cuda = bool(cuda_ver) or cuda_avail
+    except Exception:
+        pass
+
+    torch_ok = bool(has_cuda and _version_at_least(torch_ver, MIN_TORCH_VERSION))
+
+    trf_ver = _pkg_version("transformers")
+    if trf_ver is None:
+        try:
+            import transformers
+
+            trf_ver = getattr(transformers, "__version__", None)
+        except Exception:
+            trf_ver = None
+    trf_ok = _version_at_least(trf_ver, MIN_TRANSFORMERS_VERSION)
+    return {
+        "torch_version": torch_ver,
+        "torch_has_cuda": has_cuda,
+        "torch_cuda_version": cuda_ver,
+        "torch_ok": torch_ok,
+        "transformers_version": trf_ver,
+        "transformers_ok": trf_ok,
+    }
+
+
+def install_kaggle_dependencies(
+    project_dir: Path,
+    *,
+    secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Install [kaggle] + --ignore-requires-python kokoro without reinstalling good CUDA torch."""
+    status = inspect_torch_and_transformers()
+    if status["torch_ok"]:
+        print(
+            f"Keeping preinstalled CUDA torch {status['torch_version']} "
+            f"(cuda={status['torch_cuda_version']}); skipping torch reinstall."
+        )
+    else:
+        print(
+            f"Preinstalled torch requires install/upgrade (version={status['torch_version']}, "
+            f"cuda={status['torch_has_cuda']}, need >=2.4.0 with CUDA)."
+        )
+        if (
+            status["torch_version"] is not None
+            and not status["torch_has_cuda"]
+            and shutil.which("nvidia-smi") is not None
+        ):
+            run_pip_cmd(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--upgrade",
+                    "--force-reinstall",
+                    "torch>=2.4.0",
+                ],
+                cwd=project_dir,
+                secrets=secrets,
+            )
+
+    if status["transformers_ok"]:
+        print(
+            f"Keeping preinstalled transformers {status['transformers_version']} (>=4.46.0)."
+        )
+    else:
+        print(
+            f"Preinstalled transformers missing or <4.46.0 ({status['transformers_version']}); "
+            "upgrading transformers>=4.46.0."
+        )
+
+    # Step (a): install project + [kaggle] extra (excludes kokoro for Python 3.13 compatibility)
+    run_pip_cmd(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade-strategy",
+            "only-if-needed",
+            "-e",
+            ".[kaggle]",
+        ],
+        cwd=project_dir,
+        secrets=secrets,
+    )
+
+    # Step (b): install kokoro + misaki ignoring Python <3.13 metadata cap on Kaggle
+    run_pip_cmd(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--ignore-requires-python",
+            "--upgrade-strategy",
+            "only-if-needed",
+            "kokoro>=0.9.4",
+            "misaki[en]>=0.9.4",
+            "soundfile",
+        ],
+        cwd=project_dir,
+        secrets=secrets,
+    )
+
+    importlib.invalidate_caches()
+    final_status = inspect_torch_and_transformers()
+    print(
+        "Installed dependency versions used -> "
+        f"torch={final_status['torch_version']} (cuda={final_status['torch_cuda_version']}), "
+        f"transformers={final_status['transformers_version']}"
+    )
+    return final_status
+
+
+def _upgrade_diffusers_only(project_dir: Path | None, secrets: tuple[str, ...] = ()) -> str | None:
+    """Upgrade only diffusers when installed version lacks Flux2KleinPipeline."""
+    for mod_name in list(sys.modules):
+        if mod_name == "diffusers" or mod_name.startswith("diffusers."):
+            del sys.modules[mod_name]
+    run_pip_cmd(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            "--upgrade-strategy",
+            "only-if-needed",
+            "diffusers",
+        ],
+        cwd=project_dir,
+        secrets=secrets,
+    )
+    importlib.invalidate_caches()
+    new_ver = _pkg_version("diffusers")
+    print(f"Upgraded diffusers -> {new_ver}")
+    return new_ver
+
+
+def preflight_check(
+    mode: str,
+    *,
+    project_dir: Path | None = None,
+    use_mock: bool = False,
+    check_rembg: bool | None = None,
+    secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Print GPU/package versions and verify all required imports before model download."""
+    print("=== PREFLIGHT CHECK ===")
+    py_ver = platform.python_version()
+    print(f"Python: {py_ver} ({sys.version.split()[0]})")
+
+    gpu_info: list[dict[str, Any]] = []
+    try:
+        import torch
+
+        cuda_ver = getattr(getattr(torch, "version", None), "cuda", None)
+        if hasattr(torch, "cuda") and torch.cuda.is_available():
+            for idx in range(torch.cuda.device_count()):
+                name = torch.cuda.get_device_name(idx)
+                props = torch.cuda.get_device_properties(idx)
+                mem_gib = round(props.total_memory / (1024**3), 2)
+                gpu_info.append({"index": idx, "name": name, "vram_gib": mem_gib})
+                print(f"GPU {idx}: {name} | Memory: {mem_gib:.2f} GiB | CUDA: {cuda_ver}")
+        else:
+            print(f"GPU: unavailable (torch.cuda.is_available()=False, cuda={cuda_ver})")
+    except Exception as exc:
+        print(f"GPU: unable to query torch.cuda ({_redact_secrets(str(exc), secrets)})")
+
+    tracked_pkgs = (
+        "torch",
+        "transformers",
+        "diffusers",
+        "accelerate",
+        "bitsandbytes",
+        "kokoro",
+        "misaki",
+    )
+    versions = {pkg: (_pkg_version(pkg) or "not installed") for pkg in tracked_pkgs}
+    print("Package versions:")
+    for pkg, ver in versions.items():
+        print(f"  - {pkg}: {ver}")
+
+    if use_mock:
+        print("Preflight import checks skipped (USE_MOCK_PROVIDERS=true).")
+        return {"python": py_ver, "gpus": gpu_info, "versions": versions}
+
+    require_rembg = (
+        check_rembg
+        if check_rembg is not None
+        else (
+            mode == "assets"
+            or os.environ.get("KIDSTUBE_REQUIRE_REMBG", "").lower() in {"1", "true", "yes"}
+        )
+    )
+
+    failures: list[str] = []
+
+    # Auto-upgrade diffusers only if installed diffusers is too old for Flux2KleinPipeline
+    diffusers_upgrade_error: str | None = None
+    try:
+        from diffusers import Flux2KleinPipeline  # noqa: F401
+    except ImportError:
+        if "diffusers" in sys.modules or _pkg_version("diffusers") is not None:
+            print("Installed diffusers is missing Flux2KleinPipeline; upgrading only diffusers...")
+            try:
+                new_diff_ver = _upgrade_diffusers_only(project_dir, secrets=secrets)
+                versions["diffusers"] = new_diff_ver or versions["diffusers"]
+            except Exception as upg_exc:
+                diffusers_upgrade_error = _redact_secrets(str(upg_exc), secrets)
+
+    def _check_import(label: str, fn: Any) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            detail = _redact_secrets(f"{type(exc).__name__}: {exc}", secrets)
+            if label.startswith("diffusers") and diffusers_upgrade_error:
+                detail = f"{detail} (upgrade failed: {diffusers_upgrade_error})"
+            failures.append(f"  - {label}: {detail}")
+
+    def _imp_kokoro() -> None:
+        from kokoro import KPipeline  # noqa: F401
+
+    def _imp_diffusers() -> None:
+        from diffusers import Flux2KleinPipeline  # noqa: F401
+
+    def _imp_transformers() -> None:
+        import transformers  # noqa: F401
+        from transformers import (  # noqa: F401
+            AutoModelForCausalLM,
+            AutoTokenizer,
+            BitsAndBytesConfig,
+        )
+
+    def _imp_rembg() -> None:
+        from rembg import new_session, remove  # noqa: F401
+
+    _check_import("kokoro (KPipeline)", _imp_kokoro)
+    _check_import("diffusers (Flux2KleinPipeline)", _imp_diffusers)
+    _check_import(
+        "transformers (AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig)",
+        _imp_transformers,
+    )
+    if require_rembg:
+        _check_import("rembg (new_session, remove)", _imp_rembg)
+
+    if failures:
+        summary = "\n".join(failures)
+        raise RuntimeError(
+            f"Preflight failed ({len(failures)} import check(s) failed):\n{summary}"
+        )
+
+    print("Preflight PASSED: all required runtime imports verified.")
+    return {"python": py_ver, "gpus": gpu_info, "versions": versions}
+
+
 # %% [markdown]
 # ## 1. Clone (or update) GitHub repository & fail early if `MODE=batch` lacks approved assets
 
@@ -200,12 +550,18 @@ if MODE == "batch" and not USE_MOCK_PROVIDERS:
         )
 
 # %% [markdown]
-# ## 2. Install system & Python dependencies (`ffmpeg`, `espeak-ng`, `[kaggle]` extra)
+# ## 2. Install system & Python dependencies (`ffmpeg`, `espeak-ng`, two-step `[kaggle]` + `kokoro`)
 
 # %%
 run_cmd(["apt-get", "update", "-qq"])
 run_cmd(["apt-get", "install", "-y", "-qq", "ffmpeg", "espeak-ng"])
-run_cmd([sys.executable, "-m", "pip", "install", "-q", "-e", ".[kaggle]"], cwd=PROJECT_DIR)
+install_kaggle_dependencies(PROJECT_DIR)
+
+# %% [markdown]
+# ## 2b. Preflight Check (GPU, Versions, & Imports Before Downloading Models)
+
+# %%
+preflight_check(mode=MODE, project_dir=PROJECT_DIR, use_mock=USE_MOCK_PROVIDERS)
 
 # %% [markdown]
 # ## 3. Download required models to `/kaggle/working/models`
