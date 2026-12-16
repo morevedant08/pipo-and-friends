@@ -6,11 +6,17 @@ You are writing an original 30–60 second YouTube Shorts script for the childre
 {cast_block}
 - **Character Voices & Catchphrases:** Keep every character true to their personality and tone. Only give a character their own signature catchphrase—never another character's catchphrase.
 - **Mischievous, Never Scary:** "Bad" or mischievous characters (such as Grumpo and Trixy) are playful and comical—never scary, violent, cruel, or threatening.
-- **Gentle Consequence & Lesson:** Any mischief or mistake must lead to a gentle, funny consequence and a clear positive takeaway (`lesson_or_fact`).
+- **Gentle Consequence & Lesson:** Any mischief or mistake must lead to a gentle, funny consequence and a clear positive takeaway (`lesson`).
 - **Simple Kid-Friendly Sentences:** Use short, concrete sentences (max **{max_words_per_sentence} words per sentence**). Avoid sarcasm, insults, danger, or adult themes.
-- **Length & Pacing:** Total spoken words (`hook` + all scene `line` fields) must be **{min_spoken_words}–{max_spoken_words} words** and target **{min_duration_sec}–{max_duration_sec} seconds**.
-- **First-2-Seconds Hook:** Put a punchy, curiosity-sparking `hook` right at the start (`<= 12` words so it lands in the first ~2 seconds) and begin `scenes` (`scene_number: 1`) directly in the action.
-- **Visual Prompts:** Keep every scene `visual_prompt` in `{art_style_name}` style, incorporating the speaker's `fixed_image_prompt`, scene setting, action, and style suffix: `{art_style_suffix}`.
+- **Length & Pacing:** Total spoken words (`hook` + all scene `line` fields) must be **{min_spoken_words}–{max_spoken_words} words** targeting **{min_duration_sec}–{max_duration_sec} seconds**.
+- **First-2-Seconds Hook:** Put a punchy, curiosity-sparking `hook` right at the start (`<= 12` words) and begin `scenes` immediately with the action.
+- **Story Only (No Render Instructions):** Write only story fields (`speaker`, `line`, `caption`, `emotion`, `location`). Do NOT output `motion_effect`, `scale`, `position`, `flip`, or `transition`—rendering assigns those automatically.
+
+### Allowed Enumerated Story Values
+- `speaker`: {allowed_speakers}
+- `emotion`: {allowed_emotions}
+- `location`: {allowed_locations}
+- `hook_type`: {allowed_hook_types}
 
 ### Format Requirements (`{format_id}` — {format_name})
 {format_description}
@@ -24,30 +30,39 @@ Preferred characters: {preferred_characters}
 {retry_feedback_block}
 
 ### Required JSON Output Schema
-Return ONLY a single valid JSON object (no markdown commentary outside JSON) with these exact keys:
+Return ONLY a single valid JSON object (no commentary outside the JSON).
+
+Complete valid example `scenes` item:
+```json
+{{
+  "speaker": "pipo",
+  "line": "Look, Luna! My tall block tower just wobbled!",
+  "caption": "Wobbly tower!",
+  "emotion": "surprised",
+  "location": "playroom"
+}}
+```
+
+Full JSON shape:
 ```json
 {{
   "title": "Short kid-friendly title (5-100 chars)",
   "format_id": "{format_id}",
   "language": "{language}",
   "hook": "Opening 2-second hook line",
-  "hook_type": "curiosity_question|conflict_hook|riddle_quiz|mystery_giggle|action_challenge|singalong_hook|festive_wonder",
+  "hook_type": "curiosity_question",
   "scenes": [
     {{
-      "scene_number": 1,
-      "speaker_id": "pipo",
-      "speaker_name": "Pipo",
-      "line": "Spoken dialogue in simple short sentences.",
-      "on_screen_caption": "2-5 word caption",
-      "visual_prompt": "Detailed flat 2D storybook vector scene prompt",
-      "action_hint": "short character action",
-      "motion_effect": "zoom_in|pan_left|pan_right|bounce"
+      "speaker": "pipo",
+      "line": "Look, Luna! My tall block tower just wobbled!",
+      "caption": "Wobbly tower!",
+      "emotion": "surprised",
+      "location": "playroom"
     }}
   ],
-  "lesson_or_fact": "Clear one-sentence positive lesson or verified simple kid fact",
+  "lesson": "Clear one-sentence positive lesson or verified simple kid fact",
   "description": "1-2 sentence YouTube Shorts description",
-  "hashtags": ["#PipoAndFriends", "#Shorts"],
-  "estimated_duration_sec": 42.0
+  "hashtags": ["#PipoAndFriends", "#Shorts"]
 }}
 ```
-Use 4 to 6 scenes (`scene_number` 1..N) and 2 to 6 hashtags.
+Use 4 to 6 scenes and 2 to 6 hashtags. Keep style notes aligned with `{art_style_name}` (`{art_style_suffix}`).

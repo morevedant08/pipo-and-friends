@@ -171,6 +171,15 @@ def _duration_bucket(duration_sec: float) -> str:
     return "long_48_60"
 
 
+def _is_ignored_fetch_path(path: Path, root: Path) -> bool:
+    """Ignore any cloned `repo/` or `.git/` directories when importing fetched Kaggle outputs."""
+    try:
+        rel_parts = path.relative_to(root).parts
+    except ValueError:
+        rel_parts = path.parts
+    return any(part in {"repo", ".git"} for part in rel_parts)
+
+
 def _import_downloaded_assets(
     source_dir: Path,
     target_assets_dir: Path,
@@ -178,7 +187,11 @@ def _import_downloaded_assets(
     """Import any Kaggle-generated `manifest.json` + PNGs into `assets/` as pending."""
     imported = 0
     skipped = 0
-    manifest_files = sorted(source_dir.rglob(MANIFEST_FILENAME))
+    manifest_files = sorted(
+        p
+        for p in source_dir.rglob(MANIFEST_FILENAME)
+        if not _is_ignored_fetch_path(p, source_dir)
+    )
     if not manifest_files:
         return 0, 0
 
@@ -274,7 +287,9 @@ def import_batch_directory(
     meta_files = sorted(
         p
         for p in resolved_dir.rglob("*.json")
-        if p.name not in {"checkpoint.json", MANIFEST_FILENAME} and not p.name.endswith(".tmp")
+        if not _is_ignored_fetch_path(p, resolved_dir)
+        and p.name not in {"checkpoint.json", MANIFEST_FILENAME}
+        and not p.name.endswith(".tmp")
     )
     for meta_path in meta_files:
         raw_text = meta_path.read_text(encoding="utf-8")

@@ -6,8 +6,9 @@ import re
 from collections.abc import Sequence
 
 from app.core.config import ConfigBundle
-from app.schemas.config import CharacterBible
+from app.schemas.config import AssetsConfig, CharacterBible
 from app.schemas.pipeline import ScriptDraft, ScriptValidationResult, TopicCandidate
+from app.scripts.parser import ALLOWED_HOOK_TYPES, get_allowed_emotions, get_allowed_locations
 from app.scripts.variety import StoredScriptRef, evaluate_variety
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
@@ -137,9 +138,12 @@ def _catchphrase_markers(bible: CharacterBible) -> list[tuple[str, str, str]]:
 def _check_cast_and_catchphrases(
     draft: ScriptDraft,
     bible: CharacterBible,
+    assets: AssetsConfig | None = None,
 ) -> list[tuple[str, str]]:
     errors: list[tuple[str, str]] = []
     allowed_ids = bible.character_ids()
+    allowed_emotions = get_allowed_emotions(assets)
+    allowed_locations = get_allowed_locations(assets)
     markers = _catchphrase_markers(bible)
 
     for scene in draft.scenes:
@@ -147,19 +151,38 @@ def _check_cast_and_catchphrases(
             errors.append(
                 (
                     "unknown_character",
-                    f"Unknown speaker '{scene.speaker_id}' in scene {scene.scene_number}. "
-                    f"Allowed cast: {', '.join(sorted(allowed_ids))}.",
+                    f"scenes[{scene.scene_number - 1}].speaker_id: got '{scene.speaker_id}', "
+                    f"expected one of: {', '.join(sorted(allowed_ids))}.",
                 )
             )
             continue
 
         profile = bible.get_character(scene.speaker_id)
-        if scene.speaker_name.strip().lower() != profile.name.lower():
+        speaker_name_clean = scene.speaker_name.strip().lower()
+        if speaker_name_clean and speaker_name_clean != profile.name.lower():
             errors.append(
                 (
                     "character_style",
-                    f"Scene {scene.scene_number} speaker_name '{scene.speaker_name}' "
-                    f"does not match '{profile.name}' for id '{scene.speaker_id}'.",
+                    f"scenes[{scene.scene_number - 1}].speaker_name: got '{scene.speaker_name}', "
+                    f"expected '{profile.name}' for speaker '{scene.speaker_id}'.",
+                )
+            )
+
+        if scene.emotion.strip().lower() not in allowed_emotions:
+            errors.append(
+                (
+                    "invalid_emotion",
+                    f"scenes[{scene.scene_number - 1}].emotion: got '{scene.emotion}', "
+                    f"expected one of: {', '.join(allowed_emotions)}.",
+                )
+            )
+
+        if scene.location.strip().lower() not in allowed_locations:
+            errors.append(
+                (
+                    "invalid_location",
+                    f"scenes[{scene.scene_number - 1}].location: got '{scene.location}', "
+                    f"expected one of: {', '.join(allowed_locations)}.",
                 )
             )
 
@@ -259,8 +282,15 @@ def validate_script_draft(
         tagged_errors.append(
             (
                 "structure",
-                f"Script format_id '{draft.format_id}' does not match requested "
-                f"format '{topic.format_id}'.",
+                f"format_id: got '{draft.format_id}', expected '{topic.format_id}'.",
+            )
+        )
+    if draft.hook_type not in ALLOWED_HOOK_TYPES:
+        tagged_errors.append(
+            (
+                "invalid_hook_type",
+                f"hook_type: got '{draft.hook_type}', expected one of: "
+                f"{', '.join(ALLOWED_HOOK_TYPES)}.",
             )
         )
 
@@ -296,8 +326,10 @@ def validate_script_draft(
         )
     )
 
-    # 4. Cast & catchphrases
-    tagged_errors.extend(_check_cast_and_catchphrases(draft, config.character_bible))
+    # 4. Cast, story enums & catchphrases
+    tagged_errors.extend(
+        _check_cast_and_catchphrases(draft, config.character_bible, assets=config.assets)
+    )
 
     # 5. Copyrighted IP & brands blocklist
     if config.settings.safety.block_copyrighted_terms:

@@ -2,103 +2,32 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-
-from pydantic import ValidationError
 
 from app.core.logging import get_logger
 from app.providers.base import LLMProvider
 from app.schemas.config import AudienceSettings, CharacterBible, FormatConfig
 from app.schemas.pipeline import SafetyJudgeVerdict, ScriptDraft, TopicCandidate
+from app.scripts.parser import (
+    extract_json_object,
+    parse_safety_verdict_json,
+    parse_script_draft_json,
+    strip_code_fences,
+)
 from app.scripts.prompts import build_script_prompt
 
 logger = get_logger(__name__)
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
-
-
-def strip_code_fences(raw_text: str) -> str:
-    """Strip markdown code fences if present, keeping the fenced body."""
-    stripped = raw_text.strip()
-    match = _CODE_FENCE_RE.search(stripped)
-    if match:
-        return match.group(1).strip()
-    return stripped
-
-
-def extract_json_object(raw_text: str) -> str:
-    """Extract the outermost JSON object from raw LLM output."""
-    cleaned = strip_code_fences(raw_text)
-    if cleaned.startswith("{") and cleaned.endswith("}"):
-        return cleaned
-
-    start = cleaned.find("{")
-    if start == -1:
-        raise ValueError("LLM output did not contain a JSON object ('{...}').")
-
-    depth = 0
-    in_string = False
-    escaped = False
-    for idx in range(start, len(cleaned)):
-        ch = cleaned[idx]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-
-        if ch == '"':
-            in_string = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return cleaned[start : idx + 1]
-
-    raise ValueError("LLM output contained an unclosed JSON object.")
-
-
-def parse_script_draft_json(raw_text: str) -> ScriptDraft:
-    """Parse and Pydantic-validate a ScriptDraft from raw LLM JSON text."""
-    json_str = extract_json_object(raw_text)
-    try:
-        payload = json.loads(json_str)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON from LLM: {exc.msg} at line {exc.lineno}.") from exc
-
-    if not isinstance(payload, dict):
-        raise ValueError("LLM JSON root must be a JSON object.")
-
-    try:
-        return ScriptDraft.model_validate(payload)
-    except ValidationError as exc:
-        issues = "; ".join(
-            f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
-        )
-        raise ValueError(f"Script JSON failed schema validation: {issues}") from exc
-
-
-def parse_safety_verdict_json(raw_text: str) -> SafetyJudgeVerdict:
-    """Parse and Pydantic-validate a SafetyJudgeVerdict from raw LLM JSON text."""
-    json_str = extract_json_object(raw_text)
-    try:
-        payload = json.loads(json_str)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid safety verdict JSON: {exc.msg}.") from exc
-
-    try:
-        return SafetyJudgeVerdict.model_validate(payload)
-    except ValidationError as exc:
-        raise ValueError(f"Safety verdict failed schema validation: {exc}") from exc
+__all__ = [
+    "LocalHF4BitLLMProvider",
+    "extract_json_object",
+    "parse_safety_verdict_json",
+    "parse_script_draft_json",
+    "strip_code_fences",
+]
 
 
 def _extract_generated_text(result: Any, prompt: str) -> str:
@@ -160,6 +89,7 @@ class LocalHF4BitLLMProvider(LLMProvider):
         self._tokenizer = tokenizer
         self._max_new_tokens = max_new_tokens
         self._temperature = temperature
+        self.last_raw_output: str | None = None
 
     @property
     def provider_name(self) -> str:
@@ -277,6 +207,7 @@ class LocalHF4BitLLMProvider(LLMProvider):
         language: str = "en",
         feedback: str | None = None,
     ) -> tuple[ScriptDraft, str]:
+        self.last_raw_output = None
         prompt = build_script_prompt(
             topic=topic,
             format_cfg=format_cfg,
@@ -287,7 +218,13 @@ class LocalHF4BitLLMProvider(LLMProvider):
             config_dir=self._config_dir,
         )
         raw_output = self._run_text_generation(prompt)
-        draft = parse_script_draft_json(raw_output)
+        self.last_raw_output = raw_output
+        draft = parse_script_draft_json(
+            raw_output,
+            bible=bible,
+            expected_format_id=format_cfg.id,
+            config_dir=self._config_dir,
+        )
         logger.info(
             "LocalHF4BitLLMProvider generated script '%s' (%d words, %.1fs est)",
             draft.title,

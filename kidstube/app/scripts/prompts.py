@@ -7,6 +7,12 @@ from pathlib import Path
 
 from app.schemas.config import AudienceSettings, CharacterBible, FormatConfig
 from app.schemas.pipeline import ScriptDraft, TopicCandidate
+from app.scripts.parser import (
+    ALLOWED_HOOK_TYPES,
+    _load_default_bible_and_assets,
+    get_allowed_emotions,
+    get_allowed_locations,
+)
 
 DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parents[2] / "config" / "prompts"
 
@@ -84,6 +90,14 @@ def build_script_prompt(
     if min_words > max_words:
         min_words, max_words = audience.min_spoken_words, audience.max_spoken_words
 
+    _def_bible, active_assets = _load_default_bible_and_assets(
+        str(_resolve_prompts_dir(config_dir).parent)
+    )
+    allowed_speakers = ", ".join(sorted(bible.character_ids()))
+    allowed_emotions = ", ".join(get_allowed_emotions(active_assets))
+    allowed_locations = ", ".join(get_allowed_locations(active_assets))
+    allowed_hook_types = ", ".join(ALLOWED_HOOK_TYPES)
+
     return base_tpl.format(
         channel_name=bible.channel_name,
         language=language,
@@ -96,6 +110,10 @@ def build_script_prompt(
         min_duration_sec=format_cfg.target_duration_sec[0],
         max_duration_sec=format_cfg.target_duration_sec[1],
         cast_block="\n".join(cast_lines),
+        allowed_speakers=allowed_speakers,
+        allowed_emotions=allowed_emotions,
+        allowed_locations=allowed_locations,
+        allowed_hook_types=allowed_hook_types,
         art_style_name=bible.art_style.name,
         art_style_suffix=bible.art_style.prompt_suffix,
         format_id=format_cfg.id,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class TopicCandidate(BaseModel):
@@ -25,18 +25,24 @@ class TopicCandidate(BaseModel):
 class SceneLine(BaseModel):
     """Single dialogue/visual beat inside a Short script."""
 
+    model_config = ConfigDict(extra="ignore")
+
     scene_number: int = Field(ge=1)
     speaker_id: str
-    speaker_name: str
+    speaker_name: str = ""
     line: str = Field(min_length=3)
     on_screen_caption: str = Field(min_length=2)
-    visual_prompt: str = Field(min_length=10)
+    emotion: str = "happy"
+    location: str = "garden"
+    visual_prompt: str = ""
     action_hint: str = "cheerful"
     motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
 
 
 class ScriptDraft(BaseModel):
     """Structured script output produced by an LLMProvider."""
+
+    model_config = ConfigDict(extra="ignore")
 
     title: str = Field(min_length=5, max_length=100)
     format_id: str
@@ -47,7 +53,7 @@ class ScriptDraft(BaseModel):
     lesson_or_fact: str = Field(min_length=5)
     description: str = Field(min_length=10)
     hashtags: list[str] = Field(min_length=2, max_length=8)
-    estimated_duration_sec: float = Field(ge=30.0, le=60.0)
+    estimated_duration_sec: float = Field(default=42.0, ge=30.0, le=60.0)
 
     @property
     def all_spoken_text(self) -> str:
@@ -263,6 +269,7 @@ class BatchCheckpoint(BaseModel):
     failed_indices: dict[str, str] = Field(default_factory=dict)
     skipped_indices: dict[str, str] = Field(default_factory=dict)
     skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
+    failure_artifacts: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
     updated_at: str
 
 

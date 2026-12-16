@@ -47,12 +47,14 @@ class TopicSkippedError(RuntimeError):
         skip_reason: str,
         skip_category: str,
         attempts: int,
+        failure_artifacts: Sequence[dict[str, str]] = (),
     ) -> None:
         self.topic_id = topic_id
         self.topic_key = topic_key
         self.skip_reason = skip_reason
         self.skip_category = skip_category
         self.attempts = attempts
+        self.failure_artifacts = list(failure_artifacts)
         super().__init__(
             f"Topic '{topic_key}' skipped ({skip_category}) after {attempts} attempt(s): "
             f"{skip_reason}"
@@ -72,6 +74,7 @@ class SingleVideoExecution:
     safety_flagged: bool = False
     safety_reasons: list[str] = field(default_factory=list)
     stage_timings: dict[str, float] = field(default_factory=dict)
+    failure_artifacts: list[dict[str, str]] = field(default_factory=list)
 
 
 def execute_single_video_job(
@@ -83,6 +86,7 @@ def execute_single_video_job(
     providers: ProviderRegistry | None = None,
     recent_scripts: Sequence[StoredScriptRef] | None = None,
     frame_checker: FrameSafetyChecker | None = None,
+    failure_dir: Path | None = None,
 ) -> SingleVideoExecution:
     """Execute one video pipeline job using the active configured providers."""
     job_t0 = time.perf_counter()
@@ -136,6 +140,7 @@ def execute_single_video_job(
             llm_provider=active_providers.llm,
             recent_scripts=history,
             run_safety=True,
+            failure_dir=failure_dir or (run_dir / "failures"),
         )
     except ScriptRejectedError as exc:
         topic_row.status = "skipped"
@@ -145,6 +150,7 @@ def execute_single_video_job(
             "skip_category": exc.reason_category,
             "skip_attempts": exc.attempts,
             "rejection_reasons": exc.reasons,
+            "failure_artifacts": exc.failure_artifacts,
         }
         session.add(
             SafetyResult(
@@ -163,6 +169,7 @@ def execute_single_video_job(
             skip_reason=exc.primary_reason,
             skip_category=exc.reason_category,
             attempts=exc.attempts,
+            failure_artifacts=exc.failure_artifacts,
         ) from exc
 
     script_draft = outcome.draft
@@ -402,6 +409,7 @@ def execute_single_video_job(
         safety_flagged=combined_flagged,
         safety_reasons=combined_reasons,
         stage_timings=stage_timings,
+        failure_artifacts=outcome.failure_artifacts,
     )
 
 

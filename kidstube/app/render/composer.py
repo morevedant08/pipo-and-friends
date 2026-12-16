@@ -53,12 +53,14 @@ class CharacterPlacement:
 
 
 def infer_pose_for_scene(scene: SceneLine) -> str:
-    """Infer an expressive pose id from scene dialogue, action hint, and visual prompt."""
+    """Infer an expressive pose id from scene emotion, dialogue, action hint, and prompt."""
+    if "emotion" in scene.model_fields_set and scene.emotion.strip():
+        return scene.emotion.strip().lower()
     haystack = f"{scene.line} {scene.action_hint} {scene.visual_prompt}".lower()
     for pose_id, keywords in _POSE_KEYWORDS:
         if any(kw in haystack for kw in keywords):
             return pose_id
-    return "talking"
+    return scene.emotion.strip().lower() if scene.emotion.strip() else "talking"
 
 
 def _fit_character_sprite(
@@ -195,7 +197,7 @@ class SceneComposer:
     ) -> VisualAsset:
         """Compose a single 1080x1920 scene keeping top badge and bottom caption areas clear."""
         bg_rec = self._select_background(
-            f"{scene.visual_prompt} {scene.action_hint} {script_title}",
+            f"{scene.location} {scene.visual_prompt} {scene.action_hint} {script_title}",
             fallback_index=max(0, scene.scene_number - 1),
         )
         bg_img = Image.open(self._assets_dir / bg_rec.relative_path)

@@ -14,7 +14,7 @@ from app.db.base import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 DEFAULT_INI_URL = "sqlite:///./data/kidstube.db"
 current_url = config.get_main_option("sqlalchemy.url")

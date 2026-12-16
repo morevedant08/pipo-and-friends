@@ -61,11 +61,11 @@ def resolve_scratch_root() -> Path:
 
 
 WORKING_ROOT = Path("/kaggle/working")
-REPO_DIR = WORKING_ROOT / "repo"
 ASSETS_OUT_DIR = WORKING_ROOT / "kidstube_assets"
 BATCH_OUT_DIR = WORKING_ROOT / "kidstube_batch"
 
 SCRATCH_ROOT = resolve_scratch_root()
+REPO_DIR = SCRATCH_ROOT / "repo"
 MODELS_DIR = Path(os.environ.get("KIDSTUBE_MODELS_DIR") or (SCRATCH_ROOT / "kidstube_models"))
 HF_HOME_DIR = SCRATCH_ROOT / "hf_home"
 os.environ["HF_HOME"] = str(HF_HOME_DIR)
@@ -241,6 +241,7 @@ def sync_git_repo(repo_url: str, repo_branch: str, repo_dir: Path) -> None:
     secrets = (github_token,) if github_token else ()
     git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
+        repo_dir.parent.mkdir(parents=True, exist_ok=True)
         if not repo_dir.exists():
             mode_label = "private via Kaggle Secret" if github_token else "public"
             print(f"Cloning repository ({mode_label}): {repo_url}")

@@ -129,17 +129,28 @@ def run_batch_pipeline(
                 work_root_dir=work_root,
                 providers=active_providers,
                 frame_checker=frame_checker,
+                failure_dir=resolved_out / "failures",
             )
         except TopicSkippedError as exc:
+            artifacts = list(getattr(exc, "failure_artifacts", []) or [])
+            detail_reason = exc.skip_reason
+            if artifacts:
+                latest = artifacts[-1]
+                checkpoint.failure_artifacts[str(idx)] = artifacts
+                preview_text = latest.get("preview", "")[:300]
+                detail_reason = (
+                    f"{exc.skip_reason} "
+                    f"[artifact={latest.get('path', '')} preview={preview_text!r}]"
+                )
             logger.warning(
                 "Skipping batch item %d/%d (%s): %s",
                 idx + 1,
                 n,
                 exc.skip_category,
-                exc.skip_reason,
+                detail_reason,
             )
-            checkpoint.skipped_indices[str(idx)] = exc.skip_reason
-            checkpoint.failed_indices[str(idx)] = exc.skip_reason
+            checkpoint.skipped_indices[str(idx)] = detail_reason
+            checkpoint.failed_indices[str(idx)] = detail_reason
             checkpoint.skip_counts_by_reason[exc.skip_category] = (
                 checkpoint.skip_counts_by_reason.get(exc.skip_category, 0) + 1
             )
@@ -221,6 +232,8 @@ def run_batch_pipeline(
             metadata_path=str(final_meta),
         )
         existing_by_idx[idx] = item
+        if execution.failure_artifacts:
+            checkpoint.failure_artifacts[str(idx)] = execution.failure_artifacts
         checkpoint.failed_indices.pop(str(idx), None)
         checkpoint.skipped_indices.pop(str(idx), None)
         checkpoint.items = [existing_by_idx[k] for k in sorted(existing_by_idx)]

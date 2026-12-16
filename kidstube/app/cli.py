@@ -22,6 +22,7 @@ from app.publish.kaggle_fetch import (
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
 from app.scripts.eval import format_eval_report, run_script_evaluation
+from app.scripts.generator import format_script_replay_report, replay_raw_script
 from app.visuals.assets import (
     approve_asset,
     build_asset_library,
@@ -224,6 +225,32 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional Kaggle kernel slug override (<owner>/<slug> or <slug>)",
     )
+
+    replay_parser = sub.add_parser(
+        "script-replay",
+        help="Replay a saved raw LLM script output file through the local parser and validator",
+    )
+    replay_parser.add_argument(
+        "file",
+        help="Path to raw LLM output text file (e.g. kidstube_batch/failures/<topic>_attempt1.txt)",
+    )
+    replay_parser.add_argument(
+        "--format",
+        dest="format_id",
+        default=None,
+        help="Optional format id override (e.g. moral_mini_story, fun_fact)",
+    )
+    replay_parser.add_argument(
+        "--no-safety",
+        action="store_true",
+        help="Skip rule-based script safety checks during replay",
+    )
+    replay_parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Print structured JSON output instead of a formatted report",
+    )
     return parser
 
 
@@ -385,6 +412,35 @@ def main(argv: list[str] | None = None) -> int:
         records = list_asset_records(config.assets_dir, status_filter=args.status)
         print(json.dumps(records, indent=2))
         return 0
+
+    if args.command == "script-replay":
+        file_path = Path(args.file)
+        if not file_path.exists():
+            print(f"Script replay file not found: {file_path}", file=sys.stderr)
+            return 2
+        raw_text = file_path.read_text(encoding="utf-8")
+        replay_res = replay_raw_script(
+            raw_text,
+            config=config,
+            format_id=args.format_id,
+            run_safety=not args.no_safety,
+        )
+        if args.as_json:
+            payload = {
+                "file": str(file_path),
+                "passed": replay_res.passed,
+                "stage": replay_res.stage,
+                "parse_errors": replay_res.parse_errors,
+                "draft": replay_res.draft.model_dump() if replay_res.draft else None,
+                "validation": (
+                    replay_res.validation.model_dump() if replay_res.validation else None
+                ),
+                "safety": replay_res.safety.model_dump() if replay_res.safety else None,
+            }
+            print(json.dumps(payload, indent=2))
+        else:
+            print(format_script_replay_report(replay_res, source_name=str(file_path)))
+        return 0 if replay_res.passed else 1
 
     if args.command == "kaggle":
         if args.kaggle_action == "push":

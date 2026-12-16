@@ -13,6 +13,8 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from PIL import Image
+from sqlalchemy.orm import Session
 
 from app.cli import main as cli_main
 from app.core.config import PACKAGE_ROOT, ConfigBundle, EnvSettings, load_config
@@ -20,8 +22,10 @@ from app.publish.kaggle_fetch import (
     SubprocessKaggleClient,
     fetch_kaggle_batch,
     get_kaggle_kernel_status,
+    import_batch_directory,
     push_kaggle_notebook,
 )
+from app.schemas.pipeline import AssetManifest, AssetRecord, BatchVideoMetadata, SceneLine
 
 
 def _make_kaggle_config(
@@ -864,3 +868,148 @@ def test_hf_download_disables_xet_checks_space_filters_and_retries(
     assert "text_encoder/model-00001-of-00002.safetensors" in msg
     assert "free=50.00 GB" in msg
     assert "Last 40 lines" in msg
+
+
+def test_kaggle_repo_clones_to_scratch_not_working_and_fetch_ignores_repo(
+    test_config: ConfigBundle,
+    db_session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Verify notebook clones into scratch (/kaggle/temp or /tmp), never /kaggle/working
+    kaggle_temp_fake = tmp_path / "kaggle_temp"
+    kaggle_temp_fake.mkdir()
+    monkeypatch.setenv("KIDSTUBE_SCRATCH_DIR", str(kaggle_temp_fake))
+    ns = _load_notebook_sync_helper(PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py")
+    assert ns["REPO_DIR"] == kaggle_temp_fake / "repo"
+    assert ns["WORKING_ROOT"] not in ns["REPO_DIR"].parents
+    assert ns["ASSETS_OUT_DIR"].parent == ns["WORKING_ROOT"]
+    assert ns["BATCH_OUT_DIR"].parent == ns["WORKING_ROOT"]
+
+    nb_text = (PACKAGE_ROOT / "kaggle" / "pipo_friends_batch.ipynb").read_text(encoding="utf-8")
+    assert 'WORKING_ROOT / "repo"' not in nb_text
+    assert 'WORKING_ROOT / \\"repo\\"' not in nb_text
+    assert 'SCRATCH_ROOT / \\"repo\\"' in nb_text
+
+    # 2. Verify `kidstube fetch` / import_batch_directory ignores any repo/ subfolder
+    fetch_dir = tmp_path / "fetched"
+    real_batch = fetch_dir / "kidstube_batch"
+    real_assets = fetch_dir / "kidstube_assets" / "pipo"
+    rogue_repo_assets = fetch_dir / "repo" / "kidstube" / "assets" / "pipo"
+    rogue_repo_batch = fetch_dir / "repo" / "kidstube" / "artifacts"
+    real_batch.mkdir(parents=True)
+    real_assets.mkdir(parents=True)
+    rogue_repo_assets.mkdir(parents=True)
+    rogue_repo_batch.mkdir(parents=True)
+
+    (real_batch / "video_001_run1.mp4").write_bytes(b"fake_mp4")
+    Image.new("RGB", (16, 16), (0, 200, 100)).save(real_batch / "video_001_run1_thumb.png")
+    meta = BatchVideoMetadata(
+        batch_index=0,
+        run_id="run_real_1",
+        topic_key="topic_real",
+        topic_seed_id="sharing_blocks",
+        title="Real Short",
+        description="Real description",
+        hashtags=["#kids"],
+        format_id="moral_mini_story",
+        category="evergreen",
+        language="en",
+        hook="Look here!",
+        hook_type="curiosity_question",
+        lesson_or_fact="Share nicely!",
+        spoken_word_count=80,
+        duration_sec=35.0,
+        width=1080,
+        height=1920,
+        fps=30,
+        characters_used=["pipo"],
+        scenes=[
+            SceneLine(
+                scene_number=1,
+                speaker_id="pipo",
+                speaker_name="Pipo",
+                line="Look here!",
+                on_screen_caption="Look here!",
+                visual_prompt="Pipo smiling",
+            )
+        ],
+        video_filename="video_001_run1.mp4",
+        thumbnail_filename="video_001_run1_thumb.png",
+        providers={"llm": "mock", "tts": "mock", "image": "mock", "youtube": "mock"},
+        created_at="2026-01-01T00:00:00Z",
+    )
+    (real_batch / "video_001_run1.json").write_text(
+        meta.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    # Rogue repo copy containing an extra video JSON and an extra asset manifest
+    rogue_meta = meta.model_copy(update={"run_id": "run_rogue_repo", "title": "Should Ignore"})
+    (rogue_repo_batch / "video_999.mp4").write_bytes(b"fake_mp4")
+    Image.new("RGB", (16, 16), (0, 0, 0)).save(rogue_repo_batch / "video_999_thumb.png")
+    (rogue_repo_batch / "video_999.json").write_text(
+        rogue_meta.model_copy(
+            update={
+                "video_filename": "video_999.mp4",
+                "thumbnail_filename": "video_999_thumb.png",
+            }
+        ).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+
+    Image.new("RGBA", (16, 16), (255, 200, 0, 255)).save(real_assets / "happy.png")
+    real_manifest = AssetManifest(
+        updated_at="2026-01-01T00:00:00Z",
+        assets=[
+            AssetRecord(
+                asset_id="pipo__happy",
+                kind="character",
+                character_id="pipo",
+                pose="happy",
+                name="Pipo Happy",
+                relative_path="pipo/happy.png",
+                prompt="pipo",
+                seed=1,
+                model="mock",
+                status="pending",
+                created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            )
+        ],
+    )
+    (fetch_dir / "kidstube_assets" / "manifest.json").write_text(
+        real_manifest.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    Image.new("RGBA", (16, 16), (0, 0, 255, 255)).save(rogue_repo_assets / "rogue.png")
+    rogue_manifest = AssetManifest(
+        updated_at="2026-01-01T00:00:00Z",
+        assets=[
+            AssetRecord(
+                asset_id="pipo__rogue",
+                kind="character",
+                character_id="pipo",
+                pose="rogue",
+                name="Rogue Asset",
+                relative_path="pipo/rogue.png",
+                prompt="rogue",
+                seed=9,
+                model="mock",
+                status="approved",
+                created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            )
+        ],
+    )
+    (fetch_dir / "repo" / "kidstube" / "assets" / "manifest.json").write_text(
+        rogue_manifest.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    dest_assets = tmp_path / "mac_assets"
+    summary = import_batch_directory(fetch_dir, db_session, assets_dir=dest_assets)
+    assert summary.imported_count == 1
+    assert summary.imported_assets_count == 1
+    imported_manifest = AssetManifest.model_validate_json(
+        (dest_assets / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert [a.asset_id for a in imported_manifest.assets] == ["pipo__happy"]
