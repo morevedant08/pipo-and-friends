@@ -75,6 +75,7 @@ class SingleVideoExecution:
     safety_reasons: list[str] = field(default_factory=list)
     stage_timings: dict[str, float] = field(default_factory=dict)
     failure_artifacts: list[dict[str, str]] = field(default_factory=list)
+    too_short_expanded_count: int = 0
 
 
 def execute_single_video_job(
@@ -410,6 +411,7 @@ def execute_single_video_job(
         safety_reasons=combined_reasons,
         stage_timings=stage_timings,
         failure_artifacts=outcome.failure_artifacts,
+        too_short_expanded_count=outcome.too_short_expanded_count,
     )
 
 

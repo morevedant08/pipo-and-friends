@@ -232,6 +232,7 @@ def run_batch_pipeline(
             metadata_path=str(final_meta),
         )
         existing_by_idx[idx] = item
+        checkpoint.too_short_expanded += execution.too_short_expanded_count
         if execution.failure_artifacts:
             checkpoint.failure_artifacts[str(idx)] = execution.failure_artifacts
         checkpoint.failed_indices.pop(str(idx), None)
@@ -252,7 +253,12 @@ def run_batch_pipeline(
         for k, total_v in timing_totals.items():
             stage_summary[f"total_{k}"] = round(total_v, 3)
             stage_summary[f"avg_{k}"] = round(total_v / newly_rendered, 3)
-    logger.info("Batch stage timings (%d rendered): %s", newly_rendered, stage_summary)
+    logger.info(
+        "Batch stage timings (%d rendered, too_short_expanded=%d): %s",
+        newly_rendered,
+        checkpoint.too_short_expanded,
+        stage_summary,
+    )
 
     final_items = [existing_by_idx[k] for k in sorted(existing_by_idx) if k < n]
     return BatchRunSummary(
@@ -265,6 +271,7 @@ def run_batch_pipeline(
         total_completed=len(final_items),
         skipped_count=len(checkpoint.skipped_indices),
         skip_counts_by_reason=dict(checkpoint.skip_counts_by_reason),
+        too_short_expanded=checkpoint.too_short_expanded,
         stage_timings_sec=stage_summary,
         items=final_items,
     )

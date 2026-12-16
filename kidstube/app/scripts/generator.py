@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -113,6 +114,8 @@ class ScriptGenerationOutcome:
     safety: SafetyCheckResult
     attempt_errors: list[str]
     failure_artifacts: list[dict[str, str]] = field(default_factory=list)
+    too_short_expanded_count: int = 0
+    too_long_shortened_count: int = 0
 
 
 def validate_basic_script_invariants(draft: ScriptDraft, config: ConfigBundle) -> list[str]:
@@ -172,6 +175,64 @@ def _format_retry_feedback(
     return "\n".join(lines)
 
 
+def _compact_draft_json_for_followup(draft: ScriptDraft) -> str:
+    """Serialize only compact story fields of `draft` for expand/shorten follow-ups."""
+    payload = {
+        "title": draft.title,
+        "format_id": draft.format_id,
+        "language": draft.language,
+        "hook": draft.hook,
+        "hook_type": draft.hook_type,
+        "scenes": [
+            {
+                "speaker": s.speaker_id,
+                "line": s.line,
+                "caption": s.on_screen_caption,
+                "emotion": s.emotion,
+                "location": s.location,
+            }
+            for s in draft.scenes
+        ],
+        "lesson": draft.lesson_or_fact,
+        "description": draft.description,
+        "hashtags": draft.hashtags,
+    }
+    return json.dumps(payload, indent=2)
+
+
+def _build_length_followup_prompt(
+    draft: ScriptDraft,
+    min_words: int,
+    max_words: int,
+) -> tuple[str, str]:
+    """Build expand (`between 25 and min-1`) or shorten (`> max`) prompt preserving story."""
+    current_words = draft.spoken_word_count
+    compact_json = _compact_draft_json_for_followup(draft)
+    if current_words < min_words:
+        target_words = max(100, min_words + 15)
+        deficit = max(16, target_words - current_words)
+        max_add = max(2, 15 - len(draft.scenes))
+        add_scenes = max(2, min(max_add, (deficit + 8) // 9))
+        msg = (
+            f"Here is your script (JSON):\n{compact_json}\n\n"
+            f"It has {current_words} spoken words; it needs at least 80 "
+            f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
+            f"Keep the story and title, add {add_scenes} more scenes/lines before the lesson "
+            "(6 to 12 spoken words per scene line), and return the full JSON."
+        )
+        return "expand", msg
+
+    excess_words = max(15, current_words - 115)
+    msg = (
+        f"Here is your script (JSON):\n{compact_json}\n\n"
+        f"It has {current_words} spoken words; the maximum is {max_words} "
+        f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
+        f"Keep the story and title, trim or combine scenes/lines before the lesson to cut "
+        f"about {excess_words} words, and return the full JSON."
+    )
+    return "shorten", msg
+
+
 def generate_validated_script(
     topic: TopicCandidate,
     config: ConfigBundle,
@@ -183,6 +244,8 @@ def generate_validated_script(
     """Generate, validate, variety-check, and safety-check a script with up to max retries."""
     format_cfg = config.formats.get_format(topic.format_id)
     max_attempts = max(1, config.settings.safety.max_script_retries)
+    min_words = config.settings.audience.min_spoken_words
+    max_words = config.settings.audience.max_spoken_words
 
     variety_notes = build_variety_notes(
         recent_scripts=recent_scripts,
@@ -193,17 +256,29 @@ def generate_validated_script(
     if variety_notes:
         existing_notes = list(merged_meta.get("variety_notes", []))
         merged_meta["variety_notes"] = [*existing_notes, *variety_notes]
+    merged_meta.pop("_followup_prompt", None)
     topic_for_prompt = topic.model_copy(update={"metadata": merged_meta})
 
     feedback: str | None = None
+    followup_prompt: str | None = None
     attempt_errors: list[str] = []
     last_errors: list[str] = []
     failure_artifacts: list[dict[str, str]] = []
+    too_short_expanded_count = 0
+    too_long_shortened_count = 0
 
     for attempt in range(1, max_attempts + 1):
+        attempt_meta = dict(topic_for_prompt.metadata or {})
+        if followup_prompt:
+            attempt_meta["_followup_prompt"] = followup_prompt
+        else:
+            attempt_meta.pop("_followup_prompt", None)
+        current_topic = topic_for_prompt.model_copy(update={"metadata": attempt_meta})
+        followup_prompt = None
+
         try:
             draft, prompt_used = llm_provider.generate_script(
-                topic=topic_for_prompt,
+                topic=current_topic,
                 format_cfg=format_cfg,
                 bible=config.character_bible,
                 audience=config.settings.audience,
@@ -309,7 +384,35 @@ def generate_validated_script(
             )
             attempt_errors.extend(validation.hard_errors)
             last_errors = list(validation.hard_errors)
-            feedback = _format_retry_feedback(last_errors, attempt, config=config)
+
+            error_categories = {extract_reason_category(e) for e in validation.hard_errors}
+            words = draft.spoken_word_count
+            if error_categories == {"word_count"} and (
+                (25 <= words < min_words) or (words > max_words)
+            ):
+                kind, length_msg = _build_length_followup_prompt(
+                    draft, min_words=min_words, max_words=max_words
+                )
+                if kind == "expand":
+                    too_short_expanded_count += 1
+                    logger.info(
+                        "Sending in-place expand follow-up (topic=%s, attempt=%d, words=%d)",
+                        topic.topic_key,
+                        attempt,
+                        words,
+                    )
+                else:
+                    too_long_shortened_count += 1
+                    logger.info(
+                        "Sending in-place shorten follow-up (topic=%s, attempt=%d, words=%d)",
+                        topic.topic_key,
+                        attempt,
+                        words,
+                    )
+                followup_prompt = length_msg
+                feedback = length_msg
+            else:
+                feedback = _format_retry_feedback(last_errors, attempt, config=config)
             continue
 
         # Assign render-only layout defaults deterministically in code after story validation.
@@ -378,6 +481,8 @@ def generate_validated_script(
             safety=safety,
             attempt_errors=attempt_errors,
             failure_artifacts=failure_artifacts,
+            too_short_expanded_count=too_short_expanded_count,
+            too_long_shortened_count=too_long_shortened_count,
         )
 
     primary = last_errors[0] if last_errors else "[rejected] Script failed after max attempts."
@@ -521,9 +626,10 @@ def format_script_replay_report(result: ScriptReplayResult, source_name: str = "
         lines.extend(
             [
                 f"Title: {d.title}",
+                f"Word count: {d.spoken_word_count} spoken words | Scenes: {len(d.scenes)}",
                 (
                     f"Format: {d.format_id} | Hook: {d.hook_type} | "
-                    f"Words: {d.spoken_word_count} | Duration: {d.estimated_duration_sec}s"
+                    f"Duration: {d.estimated_duration_sec}s"
                 ),
                 f"Scenes ({len(d.scenes)}):",
             ]

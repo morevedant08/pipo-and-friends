@@ -8,13 +8,21 @@ from collections.abc import Sequence
 from app.core.config import ConfigBundle
 from app.schemas.config import AssetsConfig, CharacterBible
 from app.schemas.pipeline import ScriptDraft, ScriptValidationResult, TopicCandidate
-from app.scripts.parser import ALLOWED_HOOK_TYPES, get_allowed_emotions, get_allowed_locations
+from app.scripts.parser import (
+    ALLOWED_HOOK_TYPES,
+    _resolve_approved_manifest_index,
+    get_allowed_emotions,
+    get_allowed_locations,
+    map_emotion_to_pose,
+    map_location_to_background,
+)
 from app.scripts.variety import StoredScriptRef, evaluate_variety
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
 _WORD_ALPHA_RE = re.compile(r"[a-zA-Z']+")
 PROMPT_EXAMPLE_LINES: tuple[str, ...] = (
     "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
+    "SAMPLE_ONLY: Blue paper butterflies danced beside our cardboard rocketship!",
     "Look, Luna! My tall block tower just wobbled!",
 )
 
@@ -172,16 +180,34 @@ def _catchphrase_markers(bible: CharacterBible) -> list[tuple[str, str, str]]:
     return markers
 
 
+def _phrase_matches_text(phrase: str, text_lower: str) -> bool:
+    phrase_lower = phrase.strip().lower()
+    if not phrase_lower:
+        return False
+    if phrase_lower.endswith("!"):
+        return bool(re.search(rf"(?<!\w){re.escape(phrase_lower)}", text_lower))
+    return bool(re.search(rf"(?<!\w){re.escape(phrase_lower)}(?!\w)", text_lower))
+
+
 def _check_cast_and_catchphrases(
     draft: ScriptDraft,
     bible: CharacterBible,
     assets: AssetsConfig | None = None,
+    *,
+    approved_poses_by_char: dict[str, tuple[str, ...]] | None = None,
+    approved_backgrounds: tuple[str, ...] = (),
 ) -> list[tuple[str, str]]:
     errors: list[tuple[str, str]] = []
     allowed_ids = bible.character_ids()
     allowed_emotions = get_allowed_emotions(assets)
     allowed_locations = get_allowed_locations(assets)
     markers = _catchphrase_markers(bible)
+    manifest_poses = approved_poses_by_char or {}
+    full_catchphrases: list[tuple[str, str, str]] = [
+        (c.id, c.name, c.catchphrase.strip())
+        for c in bible.characters
+        if c.catchphrase.strip()
+    ]
 
     for scene in draft.scenes:
         if scene.speaker_id not in allowed_ids:
@@ -205,36 +231,48 @@ def _check_cast_and_catchphrases(
                 )
             )
 
-        if scene.emotion.strip().lower() not in allowed_emotions:
+        char_approved = manifest_poses.get(scene.speaker_id, ())
+        mapped_emo = map_emotion_to_pose(
+            scene.emotion,
+            allowed_emotions=allowed_emotions,
+            approved_poses=char_approved,
+            character_id=scene.speaker_id,
+            scene_number=scene.scene_number,
+        )
+        if mapped_emo is None:
+            expected_emo = char_approved or allowed_emotions
             errors.append(
                 (
                     "invalid_emotion",
                     f"scenes[{scene.scene_number - 1}].emotion: got '{scene.emotion}', "
-                    f"expected one of: {', '.join(allowed_emotions)}.",
+                    f"expected one of: {', '.join(expected_emo)}.",
                 )
             )
 
-        if scene.location.strip().lower() not in allowed_locations:
+        mapped_loc = map_location_to_background(
+            scene.location,
+            allowed_locations=allowed_locations,
+            assets=assets,
+            approved_backgrounds=approved_backgrounds,
+            scene_number=scene.scene_number,
+        )
+        if mapped_loc is None:
+            expected_loc = approved_backgrounds or allowed_locations
             errors.append(
                 (
                     "invalid_location",
                     f"scenes[{scene.scene_number - 1}].location: got '{scene.location}', "
-                    f"expected one of: {', '.join(allowed_locations)}.",
+                    f"expected one of: {', '.join(expected_loc)}.",
                 )
             )
 
         line_lower = scene.line.lower()
+        wrong_owner_ids: set[str] = set()
         for owner_id, owner_name, phrase in markers:
-            if owner_id == scene.speaker_id:
+            if owner_id == scene.speaker_id or owner_id in wrong_owner_ids:
                 continue
-            phrase_lower = phrase.lower()
-            if phrase_lower.endswith("!"):
-                matched = phrase_lower in line_lower
-            else:
-                matched = bool(
-                    re.search(rf"(?<!\w){re.escape(phrase_lower)}(?!\w)", line_lower)
-                )
-            if matched:
+            if _phrase_matches_text(phrase, line_lower):
+                wrong_owner_ids.add(owner_id)
                 errors.append(
                     (
                         "catchphrase_mismatch",
@@ -244,21 +282,32 @@ def _check_cast_and_catchphrases(
                     )
                 )
 
+        # Prevent using a character's own catchphrase as a standalone filler scene line
+        own_phrase = profile.catchphrase.strip()
+        if own_phrase and not wrong_owner_ids and _phrase_matches_text(own_phrase, line_lower):
+            stripped_own = re.sub(rf"{re.escape(own_phrase.lower())}", " ", line_lower)
+            extra_words = _WORD_ALPHA_RE.findall(stripped_own)
+            if len(extra_words) <= 1:
+                errors.append(
+                    (
+                        "catchphrase_filler",
+                        f"Scene {scene.scene_number} uses {profile.name}'s catchphrase "
+                        f"('{own_phrase}') as a stand-alone filler line. Weave dialogue into "
+                        "real story action instead of repeating catchphrase filler.",
+                    )
+                )
+
     # Check hook catchphrase attribution against opening speaker
     if draft.scenes and draft.scenes[0].speaker_id in allowed_ids:
         opener_id = draft.scenes[0].speaker_id
         opener_name = bible.get_character(opener_id).name
         hook_lower = draft.hook.lower()
+        hook_wrong_owners: set[str] = set()
         for owner_id, owner_name, phrase in markers:
-            if owner_id == opener_id:
+            if owner_id == opener_id or owner_id in hook_wrong_owners:
                 continue
-            phrase_lower = phrase.lower()
-            matched = (
-                phrase_lower in hook_lower
-                if phrase_lower.endswith("!")
-                else bool(re.search(rf"(?<!\w){re.escape(phrase_lower)}(?!\w)", hook_lower))
-            )
-            if matched:
+            if _phrase_matches_text(phrase, hook_lower):
+                hook_wrong_owners.add(owner_id)
                 errors.append(
                     (
                         "catchphrase_mismatch",
@@ -266,6 +315,19 @@ def _check_cast_and_catchphrases(
                         f"while opening speaker is {opener_name}.",
                     )
                 )
+
+    # Each character's catchphrase may appear in at most one spoken segment per script
+    spoken_segments = [draft.hook.lower(), *[sc.line.lower() for sc in draft.scenes]]
+    for _char_id, char_name, phrase in full_catchphrases:
+        segment_hits = sum(1 for seg in spoken_segments if _phrase_matches_text(phrase, seg))
+        if segment_hits > 1:
+            errors.append(
+                (
+                    "catchphrase_repeat",
+                    f"{char_name}'s catchphrase ('{phrase}') appears in {segment_hits} parts; "
+                    "a catchphrase may appear at most once per script and only where it fits.",
+                )
+            )
 
     return errors
 
@@ -335,11 +397,24 @@ def validate_script_draft(
     min_words = config.settings.audience.min_spoken_words
     max_words = config.settings.audience.max_spoken_words
     word_count = draft.spoken_word_count
-    if not (min_words <= word_count <= max_words):
+    if word_count < min_words:
+        shortfall = max(80, min_words + 5) - word_count
+        extra_scenes = max(2, min(8, (shortfall + 8) // 9))
         tagged_errors.append(
             (
                 "word_count",
-                f"Spoken word count {word_count} outside [{min_words}, {max_words}].",
+                f"Spoken word count is {word_count} words (target range: {min_words}-{max_words} "
+                f"words, about 100 words). Add {extra_scenes} more scenes/lines (~{shortfall}+ "
+                "more spoken words) before the lesson.",
+            )
+        )
+    elif word_count > max_words:
+        excess = word_count - 120
+        tagged_errors.append(
+            (
+                "word_count",
+                f"Spoken word count is {word_count} words (target range: {min_words}-{max_words} "
+                f"words, about 100 words). Trim or combine scenes to cut about {excess} words.",
             )
         )
 
@@ -364,8 +439,18 @@ def validate_script_draft(
     )
 
     # 4. Cast, story enums & catchphrases
+    approved_poses_by_char, approved_backgrounds = _resolve_approved_manifest_index(
+        config_dir=config.config_dir,
+        assets_dir=config.assets_dir,
+    )
     tagged_errors.extend(
-        _check_cast_and_catchphrases(draft, config.character_bible, assets=config.assets)
+        _check_cast_and_catchphrases(
+            draft,
+            config.character_bible,
+            assets=config.assets,
+            approved_poses_by_char=approved_poses_by_char,
+            approved_backgrounds=approved_backgrounds,
+        )
     )
 
     # 5. Copyrighted IP & brands blocklist

@@ -93,6 +93,7 @@ def run_script_evaluation(
     passed_count = 0
     skipped_count = 0
     flagged_count = 0
+    too_short_expanded_count = 0
     total_attempts = 0
 
     for idx, topic in enumerate(topics, start=1):
@@ -106,6 +107,7 @@ def run_script_evaluation(
             )
             passed_count += 1
             total_attempts += outcome.attempt_number
+            too_short_expanded_count += outcome.too_short_expanded_count
             if outcome.safety.flagged_for_review:
                 flagged_count += 1
             for err in outcome.attempt_errors:
@@ -121,6 +123,7 @@ def run_script_evaluation(
                     passed=True,
                     skipped=False,
                     attempts=outcome.attempt_number,
+                    too_short_expanded=outcome.too_short_expanded_count > 0,
                     hook_type=outcome.draft.hook_type,
                     max_similarity=outcome.validation.max_similarity,
                     flagged_for_review=outcome.safety.flagged_for_review,
@@ -146,6 +149,7 @@ def run_script_evaluation(
             )
 
     variety_stats = summarize_variety_stats(accepted_refs, max_similarities)
+    variety_stats["too_short_expanded"] = too_short_expanded_count
     return ScriptEvalReport(
         provider_name=active_llm.provider_name,
         is_mock=is_mock,
@@ -156,6 +160,7 @@ def run_script_evaluation(
         pass_rate=round(passed_count / n, 4),
         avg_attempts=round(total_attempts / n, 2),
         flagged_count=flagged_count,
+        too_short_expanded=too_short_expanded_count,
         rejection_reasons=dict(rejection_counter),
         variety_stats=variety_stats,
         items=items,
@@ -172,6 +177,7 @@ def format_eval_report(report: ScriptEvalReport) -> str:
         f"Skipped topics: {report.skipped_count}",
         f"Avg attempts:   {report.avg_attempts:.2f}",
         f"Review flagged: {report.flagged_count}",
+        f"Expanded short: {report.too_short_expanded} (too_short_expanded)",
         f"Rejections:     {report.rejection_reasons or {'none': 0}}",
         "Variety stats:",
         f"  - unique hook types: {report.variety_stats.get('unique_hook_types', 0)} "

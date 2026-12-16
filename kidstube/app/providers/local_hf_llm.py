@@ -307,15 +307,19 @@ class LocalHF4BitLLMProvider(LLMProvider):
         self.last_raw_output = None
         self.last_prompt_used = None
         self.last_generation_truncated = False
-        prompt = build_script_prompt(
-            topic=topic,
-            format_cfg=format_cfg,
-            bible=bible,
-            audience=audience,
-            language=language,
-            feedback=feedback,
-            config_dir=self._config_dir,
-        )
+        followup_prompt = (topic.metadata or {}).get("_followup_prompt")
+        if isinstance(followup_prompt, str) and followup_prompt.strip():
+            prompt = followup_prompt.strip()
+        else:
+            prompt = build_script_prompt(
+                topic=topic,
+                format_cfg=format_cfg,
+                bible=bible,
+                audience=audience,
+                language=language,
+                feedback=feedback,
+                config_dir=self._config_dir,
+            )
         self.last_prompt_used = prompt
         raw_output = self._run_text_generation(prompt, assistant_prefill="{")
         self.last_raw_output = raw_output

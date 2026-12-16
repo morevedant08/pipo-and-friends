@@ -1,0 +1,74 @@
+{"title": "Sharing Makes the Tower So Tall!",  
+  "format_id": "moral_mini_story",  
+  "language": "en",  
+  "hook": "Pipo: Ooh, let's build the tallest block tower!",  
+  "hook_type": "action_challenge",  
+  "scenes": [  
+    {  
+      "speaker": "pipo",  
+      "line": "Let's see who can stack the highest!",  
+      "caption": "",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Mine! I'll do it best!",  
+      "caption": "",  
+      "emotion": "naughty_grin",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "I won't share my blocks.",  
+      "caption": "",  
+      "emotion": "talking",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "pipo",  
+      "line": "But we need lots of blocks to make it tall!",  
+      "caption": "",  
+      "emotion": "surprised",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "I'm the best builder! No sharing needed.",  
+      "caption": "",  
+      "emotion": "confident",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "professor_hoot",  
+      "line": "Hoo-hoo! Can you guess what happens next?",  
+      "caption": "",  
+      "emotion": "cheerful",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Oopsie! The tower falls down!",  
+      "caption": "",  
+      "emotion": "sad",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "pipo",  
+      "line": "Let's try sharing blocks!",  
+      "caption": "",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Okay, let's build again!",  
+      "caption": "",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    }  
+  ],  
+  "lesson": "Sharing blocks helps us build taller towers together!",  
+  "description": "Pipo and Grumpo learn that sharing makes building projects even better and more fun!",  
+  "hashtags": ["#PipoAndFriends", "#Shorts", "#ShareToGrow", "#Friendship"]  
+}

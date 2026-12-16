@@ -12,8 +12,11 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from app.core.logging import get_logger
 from app.schemas.config import AssetsConfig, CharacterBible
-from app.schemas.pipeline import SafetyJudgeVerdict, SceneLine, ScriptDraft
+from app.schemas.pipeline import AssetManifest, SafetyJudgeVerdict, SceneLine, ScriptDraft
+
+logger = get_logger(__name__)
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 _SECRET_REDACT_RE = re.compile(
@@ -123,9 +126,13 @@ _HOOK_SYNONYMS = {
 _EMOTION_SYNONYMS = {
     "happy": "happy",
     "cheerful": "happy",
+    "confident": "happy",
     "joyful": "happy",
     "joy": "happy",
     "excited": "happy",
+    "amused": "happy",
+    "delighted": "happy",
+    "glad": "happy",
     "smile": "happy",
     "smiling": "happy",
     "laughing": "happy",
@@ -134,33 +141,48 @@ _EMOTION_SYNONYMS = {
     "friendly": "happy",
     "warm": "happy",
     "gentle": "happy",
+    "encouraging": "happy",
+    "relieved": "happy",
+    "grateful": "happy",
     "sad": "sad",
     "worried": "sad",
+    "concerned": "sad",
+    "nervous": "sad",
     "sorry": "sad",
     "apologetic": "sad",
     "upset": "sad",
     "shy": "sad",
     "droopy": "sad",
     "disappointed": "sad",
+    "sleepy": "sad",
+    "tired": "sad",
+    "lonely": "sad",
     "surprised": "surprised",
     "amazed": "surprised",
+    "astonished": "surprised",
     "shocked": "surprised",
-    "curious": "surprised",
-    "curiosity": "surprised",
-    "wonder": "surprised",
     "wow": "surprised",
     "gasping": "surprised",
     "wide_eyed": "surprised",
+    "confused": "surprised",
+    "puzzled": "surprised",
     "talking": "talking",
     "speaking": "talking",
     "explaining": "talking",
-    "asking": "talking",
+    "curious": "talking",
+    "curiosity": "talking",
     "thinking": "talking",
+    "wondering": "talking",
+    "wonder": "talking",
+    "asking": "talking",
     "teaching": "talking",
     "wise": "talking",
     "neutral": "talking",
     "calm": "talking",
+    "calmly": "talking",
+    "listening": "talking",
     "singing": "talking",
+    "chatting": "talking",
     "walking": "walking",
     "running": "walking",
     "hopping": "walking",
@@ -169,15 +191,31 @@ _EMOTION_SYNONYMS = {
     "skipping": "walking",
     "dancing": "walking",
     "moving": "walking",
+    "jumping": "walking",
+    "marching": "walking",
+    "bouncing": "walking",
     "naughty_grin": "naughty_grin",
     "naughty": "naughty_grin",
+    "giggling": "naughty_grin",
+    "sneaky": "naughty_grin",
     "mischievous": "naughty_grin",
     "mischief": "naughty_grin",
     "cheeky": "naughty_grin",
-    "sneaky": "naughty_grin",
     "grumpy": "naughty_grin",
     "frowning": "naughty_grin",
     "smirking": "naughty_grin",
+    "teasing": "naughty_grin",
+    "stubborn": "naughty_grin",
+    "silly": "naughty_grin",
+}
+
+CLOSEST_POSE_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "talking": ("talking", "happy", "surprised", "walking", "sad", "naughty_grin"),
+    "happy": ("happy", "talking", "surprised", "walking", "naughty_grin", "sad"),
+    "sad": ("sad", "talking", "surprised", "happy", "walking", "naughty_grin"),
+    "surprised": ("surprised", "happy", "talking", "naughty_grin", "walking", "sad"),
+    "walking": ("walking", "happy", "talking", "surprised", "naughty_grin", "sad"),
+    "naughty_grin": ("naughty_grin", "happy", "surprised", "talking", "walking", "sad"),
 }
 
 _LOCATION_SYNONYMS = {
@@ -185,16 +223,19 @@ _LOCATION_SYNONYMS = {
     "meadow": "garden",
     "yard": "garden",
     "backyard": "garden",
-    "park": "garden",
     "forest": "garden",
+    "woods": "garden",
+    "nature": "garden",
     "outdoors": "garden",
     "outside": "garden",
     "trees": "garden",
+    "grass": "garden",
     "kitchen": "kitchen",
     "bakery": "kitchen",
     "dining_room": "kitchen",
     "table": "kitchen",
     "playground": "playground",
+    "park": "playground",
     "schoolyard": "playground",
     "swings": "playground",
     "slide": "playground",
@@ -209,16 +250,21 @@ _LOCATION_SYNONYMS = {
     "nightsky": "night_sky",
     "stars": "night_sky",
     "starry_sky": "night_sky",
+    "starry_night": "night_sky",
     "sky": "night_sky",
     "moonlight": "night_sky",
+    "moonlit_sky": "night_sky",
     "twilight": "night_sky",
     "evening": "night_sky",
     "playroom": "playroom",
     "play_room": "playroom",
     "bedroom": "playroom",
     "living_room": "playroom",
+    "kids_room": "playroom",
     "room": "playroom",
     "toy_room": "playroom",
+    "house": "playroom",
+    "home": "playroom",
     "indoors": "playroom",
     "inside": "playroom",
     "festive_courtyard": "festive_courtyard",
@@ -229,8 +275,21 @@ _LOCATION_SYNONYMS = {
     "lanterns": "festive_courtyard",
 }
 
+CLOSEST_LOCATION_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "garden": ("garden", "playground", "festive_courtyard", "playroom", "classroom"),
+    "kitchen": ("kitchen", "playroom", "classroom", "garden", "festive_courtyard"),
+    "playground": ("playground", "garden", "festive_courtyard", "playroom", "classroom"),
+    "classroom": ("classroom", "playroom", "kitchen", "garden", "playground"),
+    "night_sky": ("night_sky", "festive_courtyard", "garden", "playground", "playroom"),
+    "playroom": ("playroom", "classroom", "kitchen", "playground", "garden"),
+    "festive_courtyard": ("festive_courtyard", "garden", "playground", "night_sky", "playroom"),
+}
 
-_PROMPT_END_MARKER = "Keep style notes aligned with"
+_PROMPT_END_MARKERS = (
+    "Keep style notes child-friendly.",
+    "Keep style notes aligned with",
+    "<<<END_FORMAT_TEMPLATE>>>",
+)
 _PREFILL_KEY_RE = re.compile(r'^\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:')
 _REQUIRED_SCRIPT_FIELDS = ("title", "hook", "scenes", "description", "hashtags")
 
@@ -319,9 +378,9 @@ def strip_echoed_prompt(raw_text: str) -> tuple[str, bool]:
     ) or "### Hard Creative & Safety Rules" in raw_text
 
     if looks_like_prompt:
-        end_pos = raw_text.rfind(_PROMPT_END_MARKER)
-        if end_pos != -1:
-            nl_pos = raw_text.find("\n", end_pos)
+        best_end = max(raw_text.rfind(marker) for marker in _PROMPT_END_MARKERS)
+        if best_end != -1:
+            nl_pos = raw_text.find("\n", best_end)
             if nl_pos == -1:
                 return "", True
             return raw_text[nl_pos + 1 :].lstrip("\r\n"), True
@@ -531,28 +590,162 @@ def _resolve_speaker(
     return alias_map.get(norm)
 
 
-def _normalize_emotion(raw_emotion: Any, allowed_emotions: tuple[str, ...]) -> str | None:
+def _resolve_approved_manifest_index(
+    config_dir: Path | None,
+    assets_dir: Path | None = None,
+) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
+    """Load approved character poses and backgrounds from `assets/manifest.json` if available."""
+    pkg_root = Path(__file__).resolve().parents[2]
+    resolved_cfg_dir = config_dir or (pkg_root / "config")
+    target_assets_dir = assets_dir
+    if target_assets_dir is None:
+        settings_path = resolved_cfg_dir / "settings.yaml"
+        raw_assets = "assets"
+        if settings_path.exists():
+            try:
+                loaded_settings = yaml.safe_load(settings_path.read_text(encoding="utf-8")) or {}
+                raw_assets = str(loaded_settings.get("storage", {}).get("assets_dir") or "assets")
+            except Exception:
+                raw_assets = "assets"
+        cand = Path(raw_assets)
+        base_root = resolved_cfg_dir.parent if resolved_cfg_dir.name == "config" else pkg_root
+        target_assets_dir = cand if cand.is_absolute() else (base_root / cand)
+
+    manifest_path = target_assets_dir / "manifest.json"
+    if not manifest_path.exists():
+        return {}, ()
+    try:
+        manifest = AssetManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}, ()
+
+    char_poses: dict[str, list[str]] = {}
+    backgrounds: list[str] = []
+    for rec in manifest.assets:
+        if rec.status != "approved":
+            continue
+        if rec.kind == "character" and rec.character_id and rec.pose:
+            char_poses.setdefault(rec.character_id, []).append(rec.pose)
+        elif rec.kind == "background" and rec.name:
+            backgrounds.append(rec.name)
+
+    return {k: tuple(dict.fromkeys(v)) for k, v in char_poses.items()}, tuple(
+        dict.fromkeys(backgrounds)
+    )
+
+
+def map_emotion_to_pose(
+    raw_emotion: Any,
+    *,
+    allowed_emotions: tuple[str, ...],
+    approved_poses: tuple[str, ...] = (),
+    character_id: str | None = None,
+    scene_number: int | None = None,
+) -> str | None:
+    """Map an LLM emotion onto the closest available pose for the speaker, logging fallbacks."""
     norm = _slug_norm(raw_emotion)
     if not norm:
         return None
-    if norm in allowed_emotions:
+    target_pool = approved_poses if approved_poses else allowed_emotions
+
+    if norm in target_pool:
         return norm
-    mapped = _EMOTION_SYNONYMS.get(norm)
-    if mapped and mapped in allowed_emotions:
-        return mapped
-    return None
+
+    canonical: str | None = (
+        norm if norm in allowed_emotions else _EMOTION_SYNONYMS.get(norm)
+    )
+    if canonical is None:
+        return None
+
+    if canonical in target_pool:
+        logger.warning(
+            "Mapped scene%s emotion %r -> pose %r (speaker=%s).",
+            f" {scene_number}" if scene_number is not None else "",
+            raw_emotion,
+            canonical,
+            character_id or "unknown",
+        )
+        return canonical
+
+    for candidate in CLOSEST_POSE_FALLBACKS.get(canonical, target_pool):
+        if candidate in target_pool:
+            logger.warning(
+                "Mapped scene%s emotion %r (%r) -> closest approved pose %r (speaker=%s).",
+                f" {scene_number}" if scene_number is not None else "",
+                raw_emotion,
+                canonical,
+                candidate,
+                character_id or "unknown",
+            )
+            return candidate
+    return target_pool[0] if target_pool else None
 
 
-def _normalize_location(raw_location: Any, allowed_locations: tuple[str, ...]) -> str | None:
+def map_location_to_background(
+    raw_location: Any,
+    *,
+    allowed_locations: tuple[str, ...],
+    assets: AssetsConfig | None = None,
+    approved_backgrounds: tuple[str, ...] = (),
+    scene_number: int | None = None,
+) -> str | None:
+    """Map an LLM location onto the closest approved/allowed background, logging fallbacks."""
     norm = _slug_norm(raw_location)
     if not norm:
         return None
-    if norm in allowed_locations:
+    target_pool = approved_backgrounds if approved_backgrounds else allowed_locations
+
+    if norm in target_pool:
         return norm
-    mapped = _LOCATION_SYNONYMS.get(norm)
-    if mapped and mapped in allowed_locations:
-        return mapped
-    return None
+
+    canonical: str | None = (
+        norm if norm in allowed_locations else _LOCATION_SYNONYMS.get(norm)
+    )
+    if canonical is None and assets is not None and assets.backgrounds:
+        raw_lower = str(raw_location).strip().lower()
+        best_id: str | None = None
+        best_score = 0
+        for bg in assets.backgrounds:
+            score = sum(1 for kw in bg.keywords if kw.lower() in raw_lower)
+            if bg.id.replace("_", " ") in raw_lower:
+                score += 2
+            if score > best_score:
+                best_score = score
+                best_id = bg.id
+        if best_id is not None:
+            canonical = best_id
+
+    if canonical is None:
+        return None
+
+    if canonical in target_pool:
+        logger.warning(
+            "Mapped scene%s location %r -> background %r.",
+            f" {scene_number}" if scene_number is not None else "",
+            raw_location,
+            canonical,
+        )
+        return canonical
+
+    for candidate in CLOSEST_LOCATION_FALLBACKS.get(canonical, target_pool):
+        if candidate in target_pool:
+            logger.warning(
+                "Mapped scene%s location %r (%r) -> closest approved background %r.",
+                f" {scene_number}" if scene_number is not None else "",
+                raw_location,
+                canonical,
+                candidate,
+            )
+            return candidate
+    return target_pool[0] if target_pool else None
+
+
+def _normalize_emotion(raw_emotion: Any, allowed_emotions: tuple[str, ...]) -> str | None:
+    return map_emotion_to_pose(raw_emotion, allowed_emotions=allowed_emotions)
+
+
+def _normalize_location(raw_location: Any, allowed_locations: tuple[str, ...]) -> str | None:
+    return map_location_to_background(raw_location, allowed_locations=allowed_locations)
 
 
 def _normalize_hook_type(raw_hook_type: Any) -> str | None:
@@ -571,11 +764,14 @@ def _validate_script_payload_candidate(
     active_bible: CharacterBible,
     active_assets: AssetsConfig,
     expected_format_id: str | None,
+    approved_poses_by_char: dict[str, tuple[str, ...]] | None = None,
+    approved_backgrounds: tuple[str, ...] = (),
 ) -> tuple[ScriptDraft | None, list[str], bool]:
     """Normalize and Pydantic-validate one decoded JSON object as a full ScriptDraft."""
     allowed_emotions = get_allowed_emotions(active_assets)
     allowed_locations = get_allowed_locations(active_assets)
     allowed_speakers = sorted(active_bible.character_ids())
+    char_manifest_poses = approved_poses_by_char or {}
 
     data = dict(payload)
     looks_like_full_script = "scenes" in data or ("title" in data and "hook" in data)
@@ -645,6 +841,10 @@ def _validate_script_payload_candidate(
 
             if "on_screen_caption" not in sc and "caption" in sc:
                 sc["on_screen_caption"] = sc.pop("caption")
+            if not str(sc.get("on_screen_caption") or "").strip():
+                line_words = str(sc.get("line") or "").split()
+                if line_words:
+                    sc["on_screen_caption"] = " ".join(line_words[:4])
 
             raw_emotion = sc.get("emotion")
             if raw_emotion is None and "pose" in sc:
@@ -652,20 +852,41 @@ def _validate_script_payload_candidate(
             elif raw_emotion is None and "expression" in sc:
                 raw_emotion = sc.pop("expression")
 
+            speaker_key = sc.get("speaker_id")
+            speaker_approved = (
+                char_manifest_poses.get(str(speaker_key), ()) if speaker_key else ()
+            )
             if raw_emotion is not None and str(raw_emotion).strip():
-                norm_emo = _normalize_emotion(raw_emotion, allowed_emotions)
+                norm_emo = map_emotion_to_pose(
+                    raw_emotion,
+                    allowed_emotions=allowed_emotions,
+                    approved_poses=speaker_approved,
+                    character_id=str(speaker_key) if speaker_key else None,
+                    scene_number=idx + 1,
+                )
                 if norm_emo is None:
+                    expected_emo = speaker_approved or allowed_emotions
                     field_errors.append(
                         f"scenes[{idx}].emotion: got {raw_emotion!r}, expected one of: "
-                        + ", ".join(allowed_emotions)
+                        + ", ".join(expected_emo)
                     )
                 else:
                     sc["emotion"] = norm_emo
                     sc.setdefault("action_hint", norm_emo)
             else:
-                # Try inferring from action_hint if provided (backwards compatibility), else default
-                hint_emo = _normalize_emotion(sc.get("action_hint"), allowed_emotions)
-                sc["emotion"] = hint_emo or "happy"
+                hint_emo = map_emotion_to_pose(
+                    sc.get("action_hint"),
+                    allowed_emotions=allowed_emotions,
+                    approved_poses=speaker_approved,
+                    character_id=str(speaker_key) if speaker_key else None,
+                    scene_number=idx + 1,
+                )
+                default_pose = (
+                    speaker_approved[0]
+                    if speaker_approved and "happy" not in speaker_approved
+                    else "happy"
+                )
+                sc["emotion"] = hint_emo or default_pose
                 sc.setdefault("action_hint", sc["emotion"])
 
             raw_location = sc.get("location")
@@ -675,16 +896,28 @@ def _validate_script_payload_candidate(
                 raw_location = sc.pop("setting")
 
             if raw_location is not None and str(raw_location).strip():
-                norm_loc = _normalize_location(raw_location, allowed_locations)
+                norm_loc = map_location_to_background(
+                    raw_location,
+                    allowed_locations=allowed_locations,
+                    assets=active_assets,
+                    approved_backgrounds=approved_backgrounds,
+                    scene_number=idx + 1,
+                )
                 if norm_loc is None:
+                    expected_loc = approved_backgrounds or allowed_locations
                     field_errors.append(
                         f"scenes[{idx}].location: got {raw_location!r}, expected one of: "
-                        + ", ".join(allowed_locations)
+                        + ", ".join(expected_loc)
                     )
                 else:
                     sc["location"] = norm_loc
             else:
-                sc["location"] = "garden"
+                default_loc = (
+                    approved_backgrounds[0]
+                    if approved_backgrounds and "garden" not in approved_backgrounds
+                    else "garden"
+                )
+                sc["location"] = default_loc
 
             # Synthesize visual_prompt cleanly when omitted by concise story schema
             if not str(sc.get("visual_prompt") or "").strip() and resolved_char is not None:
@@ -738,6 +971,7 @@ def parse_script_draft_json(
     assets: AssetsConfig | None = None,
     expected_format_id: str | None = None,
     config_dir: Path | None = None,
+    assets_dir: Path | None = None,
 ) -> ScriptDraft:
     """Strip echoed prompt/fences, scan all balanced JSON objects, and validate last full script."""
     default_bible, default_assets = _load_default_bible_and_assets(
@@ -745,6 +979,10 @@ def parse_script_draft_json(
     )
     active_bible = bible or default_bible
     active_assets = assets or default_assets
+    approved_poses_by_char, approved_backgrounds = _resolve_approved_manifest_index(
+        config_dir=config_dir,
+        assets_dir=assets_dir,
+    )
 
     completion_text, prompt_detected = strip_echoed_prompt(raw_text)
     if prompt_detected and not completion_text.strip():
@@ -789,6 +1027,8 @@ def parse_script_draft_json(
             active_bible=active_bible,
             active_assets=active_assets,
             expected_format_id=expected_format_id,
+            approved_poses_by_char=approved_poses_by_char,
+            approved_backgrounds=approved_backgrounds,
         )
         if draft is not None:
             valid_drafts.append(draft)

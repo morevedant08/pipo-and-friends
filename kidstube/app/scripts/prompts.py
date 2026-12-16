@@ -34,6 +34,17 @@ def load_prompt_template(name: str, config_dir: Path | None = None) -> str:
     return path.read_text(encoding="utf-8")
 
 
+FORMAT_SCENE_TARGETS: dict[str, str] = {
+    "moral_mini_story": "10 to 12 scenes (minimum 10 scenes)",
+    "rhyme_song": "8 to 10 short rhyming lines/scenes (minimum 8 lines)",
+    "quiz_time": "8 to 12 scenes (minimum 8 scenes)",
+    "fun_fact": "9 to 12 scenes (minimum 9 scenes)",
+    "good_habits": "9 to 12 scenes (minimum 9 scenes)",
+    "funny_moment": "9 to 12 scenes (minimum 9 scenes)",
+    "festival_seasonal": "9 to 12 scenes (minimum 9 scenes)",
+}
+
+
 def build_script_prompt(
     topic: TopicCandidate,
     format_cfg: FormatConfig,
@@ -44,15 +55,14 @@ def build_script_prompt(
     variety_notes: list[str] | None = None,
     config_dir: Path | None = None,
 ) -> str:
-    """Render the full generation prompt from `system_base.md` and `{format_id}.md`."""
+    """Render the trimmed generation prompt from `system_base.md` and `{format_id}.md`."""
     base_tpl = load_prompt_template("system_base", config_dir=config_dir)
     format_tpl = load_prompt_template(format_cfg.id, config_dir=config_dir)
 
     cast_lines = [
         (
             f"  - `{c.id}` (**{c.name}**): {c.role}. Personality: {c.personality} "
-            f'Tone: {c.voice_style.tone}. Catchphrase: "{c.catchphrase}". '
-            f"Image base: {c.fixed_image_prompt}"
+            f'Tone: {c.voice_style.tone}. Catchphrase: "{c.catchphrase}"'
         )
         for c in bible.characters
     ]
@@ -98,6 +108,10 @@ def build_script_prompt(
     allowed_locations = ", ".join(get_allowed_locations(active_assets))
     allowed_hook_types = ", ".join(ALLOWED_HOOK_TYPES)
 
+    format_scene_target = FORMAT_SCENE_TARGETS.get(
+        format_cfg.id, "9 to 12 scenes (minimum 9 scenes)"
+    )
+
     return base_tpl.format(
         channel_name=bible.channel_name,
         language=language,
@@ -109,13 +123,12 @@ def build_script_prompt(
         max_spoken_words=max_words,
         min_duration_sec=format_cfg.target_duration_sec[0],
         max_duration_sec=format_cfg.target_duration_sec[1],
+        format_scene_target=format_scene_target,
         cast_block="\n".join(cast_lines),
         allowed_speakers=allowed_speakers,
         allowed_emotions=allowed_emotions,
         allowed_locations=allowed_locations,
         allowed_hook_types=allowed_hook_types,
-        art_style_name=bible.art_style.name,
-        art_style_suffix=bible.art_style.prompt_suffix,
         format_id=format_cfg.id,
         format_name=format_cfg.name,
         format_description=format_cfg.description,

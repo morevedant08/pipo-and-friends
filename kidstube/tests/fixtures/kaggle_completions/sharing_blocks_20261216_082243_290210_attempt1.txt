@@ -1,0 +1,53 @@
+{"title": "Sharing Towers of Fun",  
+  "format_id": "moral_mini_story",  
+  "language": "en",  
+  "hook": "Can you guess what toy Grumpo is hoarding?",  
+  "hook_type": "curiosity_question",  
+  "scenes": [  
+    {  
+      "speaker": "pipo",  
+      "line": "Ooh, let's find out!",  
+      "caption": "Pipo is curious about Grumpo's toy.",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Mine! No one can touch my tower!",  
+      "caption": "Grumpo holds up his tallest block tower.",  
+      "emotion": "naughty_grin",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "luna",  
+      "line": "Fun fact time! Building with friends makes towers taller and more fun!",  
+      "caption": "Luna points at the sky.",  
+      "emotion": "talking",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "But it's mine!",  
+      "caption": "Grumpo looks a bit worried.",  
+      "emotion": "sad",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "pipo",  
+      "line": "What if we build two towers together?",  
+      "caption": "Pipo suggests sharing.",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Oh, that sounds fun! Let's do it!",  
+      "caption": "Grumpo joins in with a big smile.",  
+      "emotion": "happy",  
+      "location": "playroom"  
+    }  
+  ],  
+  "lesson": "Sharing makes things even more fun!",  
+  "description": "Grumpo learns that sharing his toy with friends makes the tower taller and more enjoyable for everyone.",  
+  "hashtags": ["#PipoAndFriends", "#Shorts", "#ShareToGrowTaller", "#FriendshipIsMagic"]  
+}

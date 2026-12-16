@@ -49,7 +49,7 @@ class ScriptDraft(BaseModel):
     language: str = "en"
     hook: str = Field(min_length=5)
     hook_type: str = "curiosity_question"
-    scenes: list[SceneLine] = Field(min_length=3, max_length=8)
+    scenes: list[SceneLine] = Field(min_length=3, max_length=16)
     lesson_or_fact: str = Field(min_length=5)
     description: str = Field(min_length=10)
     hashtags: list[str] = Field(min_length=2, max_length=8)
@@ -269,6 +269,7 @@ class BatchCheckpoint(BaseModel):
     failed_indices: dict[str, str] = Field(default_factory=dict)
     skipped_indices: dict[str, str] = Field(default_factory=dict)
     skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
+    too_short_expanded: int = 0
     failure_artifacts: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
     updated_at: str
 
@@ -285,6 +286,7 @@ class BatchRunSummary(BaseModel):
     total_completed: int
     skipped_count: int = 0
     skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
+    too_short_expanded: int = 0
     stage_timings_sec: dict[str, float] = Field(default_factory=dict)
     items: list[BatchCheckpointItem]
 
@@ -298,6 +300,7 @@ class ScriptEvalItemResult(BaseModel):
     passed: bool
     skipped: bool = False
     attempts: int
+    too_short_expanded: bool = False
     hook_type: str | None = None
     max_similarity: float = 0.0
     flagged_for_review: bool = False
@@ -317,6 +320,7 @@ class ScriptEvalReport(BaseModel):
     pass_rate: float
     avg_attempts: float
     flagged_count: int
+    too_short_expanded: int = 0
     rejection_reasons: dict[str, int] = Field(default_factory=dict)
     variety_stats: dict[str, Any] = Field(default_factory=dict)
     items: list[ScriptEvalItemResult] = Field(default_factory=list)

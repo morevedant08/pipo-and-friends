@@ -20,6 +20,7 @@ from app.core.logging import get_logger, setup_logging
 from app.pipeline.batch import run_batch_pipeline
 from app.providers.base import LLMProvider
 from app.providers.factory import ProviderRegistry
+from app.providers.local_hf_llm import LocalHF4BitLLMProvider
 from app.providers.mock_image import MockImageProvider
 from app.providers.mock_tts import MockTTSProvider
 from app.providers.mock_youtube import MockYouTubeProvider
@@ -32,6 +33,7 @@ from app.schemas.pipeline import (
     ScriptDraft,
     TopicCandidate,
 )
+from app.scripts.eval import format_eval_report, run_script_evaluation
 from app.scripts.generator import generate_validated_script, replay_raw_script
 from app.scripts.parser import (
     MOTION_EFFECT_CYCLE,
@@ -40,6 +42,7 @@ from app.scripts.parser import (
     redact_secrets,
 )
 from app.scripts.prompts import build_script_prompt
+from app.scripts.validator import validate_script_draft
 
 
 def _valid_story_raw_dict() -> dict[str, Any]:
@@ -142,7 +145,7 @@ def test_parse_script_normalizes_aliases_and_story_synonyms() -> None:
     assert draft.hashtags == ["#kidsshort", "#storytime", "#sharing"]
     assert draft.scenes[0].speaker_id == "pipo"
     assert draft.scenes[0].speaker_name == "Pipo"
-    assert draft.scenes[0].emotion == "surprised"  # "curious" -> "surprised"
+    assert draft.scenes[0].emotion == "talking"  # "curious" -> "talking"
     assert draft.scenes[1].speaker_id == "grumpo"
     assert draft.scenes[1].emotion == "naughty_grin"  # "mischievous" -> "naughty_grin"
     assert draft.scenes[2].location == "night_sky"  # "Night Sky" -> "night_sky"
@@ -311,7 +314,7 @@ def test_batch_failure_saves_redacted_artifact_logs_and_checkpoint(
     assert str(saved_files[-1]) in ckpt["skipped_indices"]["0"]
     assert "KGAT_fake123456789" not in ckpt["skipped_indices"]["0"]
 
-    joined_logs = capsys.readouterr().out
+    joined_logs = capsys.readouterr().err
     assert str(saved_files[0]) in joined_logs
     assert "KGAT_fake123456789" not in joined_logs
 
@@ -497,11 +500,11 @@ def test_composer_uses_scene_emotion_and_location(
 def test_setup_logging_prevents_duplicate_app_logs_with_third_party_root_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stdout_buf = io.StringIO()
-    monkeypatch.setattr("sys.stdout", stdout_buf)
+    stderr_buf = io.StringIO()
+    monkeypatch.setattr("sys.stderr", stderr_buf)
 
     root_logger = logging.getLogger()
-    root_extra = logging.StreamHandler(stdout_buf)
+    root_extra = logging.StreamHandler(stderr_buf)
     orig_handlers = list(root_logger.handlers)
     try:
         setup_logging("INFO")
@@ -516,7 +519,7 @@ def test_setup_logging_prevents_duplicate_app_logs_with_third_party_root_handler
         app_logger.handlers.clear()
         root_logger.handlers = orig_handlers
 
-    assert stdout_buf.getvalue().count("unique-line-check") == 1
+    assert stderr_buf.getvalue().count("unique-line-check") == 1
 
 
 def test_parse_prompt_echo_example_first_fences_commas_truncated_and_missing_brace() -> (
@@ -631,3 +634,371 @@ def test_kaggle_failure_fixtures_have_no_secrets_and_fail_prompt_only_replay(
         assert res.stage == "parse"
         assert res.draft is None
         assert any("only echoed prompt text" in err for err in res.parse_errors)
+
+
+def test_prompt_trimmed_and_has_length_and_catchphrase_rules(test_config: ConfigBundle) -> None:
+    expected_fmt_notes = {
+        "moral_mini_story": "10 to 12 scenes",
+        "rhyme_song": "8 to 10 short rhyming",
+        "quiz_time": "minimum 8 scenes",
+        "fun_fact": "minimum 9 scenes",
+    }
+    for fmt_id, fmt_marker in expected_fmt_notes.items():
+        topic = TopicCandidate(
+            topic_key=f"trim_{fmt_id}",
+            title="Test Topic",
+            theme="Test Theme",
+            format_id=fmt_id,
+        )
+        fmt = test_config.formats.get_format(fmt_id)
+        prompt = build_script_prompt(
+            topic=topic,
+            format_cfg=fmt,
+            bible=test_config.character_bible,
+            audience=test_config.settings.audience,
+            config_dir=test_config.config_dir,
+        )
+        assert "Write **10 to 12 scenes**" in prompt
+        assert "never below 80" in prompt
+        assert "A short script is a failure" in prompt
+        assert "at most once per script" in prompt
+        assert "stand-alone filler line" in prompt
+        assert "running total: 19 words" in prompt
+        assert fmt_marker in prompt
+        # Long image-generation descriptions were trimmed from script prompt
+        assert "Image base:" not in prompt
+        assert "mango-yellow fox-cub" not in prompt
+
+
+def test_kaggle_real_completion_fixtures_replay_with_word_counts_and_scenes(
+    test_config: ConfigBundle,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixtures_dir = Path(__file__).resolve().parent / "fixtures" / "kaggle_completions"
+    prompt_file = fixtures_dir / "_prompt.txt"
+    assert prompt_file.exists()
+    prompt_head = prompt_file.read_text(encoding="utf-8")
+    assert len(prompt_head) <= 210
+    assert redact_secrets(prompt_head) == prompt_head
+
+    completion_files = sorted(fixtures_dir.glob("*_attempt*.txt"))
+    assert len(completion_files) == 6
+
+    expected_words = {
+        "sharing_blocks_20261216_082243_290210_attempt1.txt": ("Word count: 48", "Scenes (6):"),
+        "sharing_blocks_20261216_082243_290210_attempt2.txt": ("Word count: 62", "Scenes (9):"),
+        "sharing_blocks_20261216_082243_290210_attempt3.txt": ("Word count: 35", "Scenes (5):"),
+        "why_stars_twinkle_20261216_082545_3fd36e_attempt1.txt": ("Word count: 26", "Scenes (4):"),
+        "why_stars_twinkle_20261216_082545_3fd36e_attempt2.txt": ("Word count: 26", "Scenes (4):"),
+        "why_stars_twinkle_20261216_082545_3fd36e_attempt3.txt": ("Word count: 29", "Scenes (4):"),
+    }
+    monkeypatch.chdir(tmp_path)
+    for fpath in completion_files:
+        raw = fpath.read_text(encoding="utf-8")
+        assert redact_secrets(raw) == raw
+        rc = cli_main(["script-replay", str(fpath)])
+        cap = capsys.readouterr()
+        assert rc == 1
+        words_marker, scenes_marker = expected_words[fpath.name]
+        assert "Result: FAIL (stage=validation)" in cap.out
+        assert words_marker in cap.out
+        assert scenes_marker in cap.out
+        assert "[word_count]" in cap.out
+
+
+def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBundle) -> None:
+    short_payload = _valid_story_raw_dict()
+    short_payload["scenes"] = [
+        {
+            "speaker": "pipo",
+            "line": "Wait, why do bright stars twinkle high up at night?",
+            "caption": "Why stars twinkle!",
+            "emotion": "curious",
+            "location": "night sky",
+        },
+        {
+            "speaker": "luna",
+            "line": "Earth's moving air bends tiny beams of starlight coming down.",
+            "caption": "Air bends light!",
+            "emotion": "explaining",
+            "location": "night sky",
+        },
+        {
+            "speaker": "bobo",
+            "line": "That sounds like starry magic dancing across the sky!",
+            "caption": "Starry light dance!",
+            "emotion": "surprised",
+            "location": "night sky",
+        },
+        {
+            "speaker": "pipo",
+            "line": "Yes, cool wiggly air makes stars sparkle brightly for us!",
+            "caption": "Wiggly air sparkles!",
+            "emotion": "happy",
+            "location": "night sky",
+        },
+    ]
+    short_payload["hook"] = "Wait, why do stars twinkle?"
+    short_payload["format_id"] = "fun_fact"
+
+    expanded_payload = json.loads(json.dumps(short_payload))
+    extra_scenes = [
+        {
+            "speaker": "luna",
+            "line": "Far out in space, every bright star shines steady and calm.",
+            "caption": "Steady stars in space!",
+            "emotion": "talking",
+            "location": "night sky",
+        },
+        {
+            "speaker": "bobo",
+            "line": "Oopsie! Does warm air blow around like gentle wind?",
+            "caption": "Warm blowing wind?",
+            "emotion": "happy",
+            "location": "night sky",
+        },
+        {
+            "speaker": "luna",
+            "line": "Yes! Cool air and warm air mix up overhead.",
+            "caption": "Cool and warm mix!",
+            "emotion": "talking",
+            "location": "night sky",
+        },
+        {
+            "speaker": "pipo",
+            "line": "Now I see why stars blink like tiny golden fireflies!",
+            "caption": "Golden star fireflies!",
+            "emotion": "happy",
+            "location": "night sky",
+        },
+        {
+            "speaker": "bobo",
+            "line": "Next clear evening, let us count twinkling stars together outside!",
+            "caption": "Count stars together!",
+            "emotion": "walking",
+            "location": "night sky",
+        },
+    ]
+    expanded_payload["scenes"].extend(extra_scenes)
+
+    # 1. Verify LocalHF4BitLLMProvider sends concise follow-up JSON instead of full prompt
+    seen_script_prompts: list[str] = []
+    hf_responses = iter([json.dumps(short_payload), json.dumps(expanded_payload)])
+
+    def _fake_hf_pipeline(prompt: str, **_kwargs: Any) -> list[dict[str, str]]:
+        if "strict child-safety" in prompt:
+            return [
+                {
+                    "generated_text": json.dumps(
+                        {"verdict": "pass", "reasons": [], "uncertain_factual_claims": []}
+                    )
+                }
+            ]
+        seen_script_prompts.append(prompt)
+        return [{"generated_text": next(hf_responses)}]
+
+    hf_llm = LocalHF4BitLLMProvider(
+        config_dir=test_config.config_dir,
+        pipeline_fn=_fake_hf_pipeline,
+    )
+    topic = TopicCandidate(
+        topic_key="twinkle_expand",
+        title="Why Do Stars Twinkle?",
+        theme="Air bends starlight",
+        format_id="fun_fact",
+    )
+    outcome = generate_validated_script(topic=topic, config=test_config, llm_provider=hf_llm)
+    assert outcome.attempt_number == 2
+    assert outcome.too_short_expanded_count == 1
+    assert len(seen_script_prompts) == 2
+    assert "### Hard Creative & Safety Rules" in seen_script_prompts[0]
+    assert seen_script_prompts[1].startswith("Here is your script (JSON):")
+    assert "it needs at least 80" in seen_script_prompts[1]
+    assert "Keep the story and title, add" in seen_script_prompts[1]
+    assert "### Hard Creative & Safety Rules" not in seen_script_prompts[1]
+
+    # 2. Verify too-long script (>150 words) triggers shorten follow-up and eval stats report it
+    long_payload = json.loads(json.dumps(expanded_payload))
+    for _i in range(6):
+        long_payload["scenes"].append(
+            {
+                "speaker": "pipo",
+                "line": (
+                    "Look up high above the grassy garden hill "
+                    "at every tiny silver star tonight."
+                ),
+                "caption": "Silver stars tonight!",
+                "emotion": "happy",
+                "location": "night sky",
+            }
+        )
+    shorten_llm = _RawFakeLLM([json.dumps(long_payload), json.dumps(expanded_payload)])
+    shorten_outcome = generate_validated_script(
+        topic=topic, config=test_config, llm_provider=shorten_llm
+    )
+    assert shorten_outcome.attempt_number == 2
+    assert shorten_outcome.too_long_shortened_count == 1
+    assert "cut about" in str(shorten_llm.feedbacks[1])
+
+    eval_llm = _RawFakeLLM([json.dumps(short_payload), json.dumps(expanded_payload)])
+    eval_report = run_script_evaluation(
+        config=test_config, n=1, llm_provider=eval_llm, format_override="fun_fact"
+    )
+    assert eval_report.passed_count == 1
+    assert eval_report.too_short_expanded == 1
+    assert eval_report.variety_stats["too_short_expanded"] == 1
+    assert "too_short_expanded" in format_eval_report(eval_report)
+
+
+def test_emotion_and_location_mapping_against_manifest_and_warnings(
+    test_config: ConfigBundle,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    assets_dir = tmp_path / "partial_assets"
+    (assets_dir / "luna").mkdir(parents=True)
+    (assets_dir / "pipo").mkdir(parents=True)
+    (assets_dir / "grumpo").mkdir(parents=True)
+    (assets_dir / "bobo").mkdir(parents=True)
+    (assets_dir / "backgrounds").mkdir(parents=True)
+
+    # Luna ONLY has 'happy' and 'talking' approved; backgrounds ONLY 'garden' and 'night_sky'
+    records: list[AssetRecord] = []
+    now = datetime.now(UTC).isoformat()
+    for cid, poses in [
+        ("luna", ("happy", "talking")),
+        ("pipo", ("happy", "talking", "surprised")),
+        ("grumpo", ("naughty_grin", "happy")),
+        ("bobo", ("happy", "talking")),
+    ]:
+        for pose in poses:
+            rel = f"{cid}/{pose}.png"
+            Image.new("RGBA", (24, 24), (255, 200, 100, 255)).save(assets_dir / rel)
+            records.append(
+                AssetRecord(
+                    asset_id=f"{cid}__{pose}",
+                    kind="character",
+                    character_id=cid,
+                    pose=pose,
+                    name=f"{cid} {pose}",
+                    relative_path=rel,
+                    prompt="p",
+                    seed=1,
+                    model="mock",
+                    status="approved",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+    for bg_name in ("garden", "night_sky"):
+        rel_bg = f"backgrounds/{bg_name}.png"
+        Image.new("RGB", (64, 64), (100, 150, 200)).save(assets_dir / rel_bg)
+        records.append(
+            AssetRecord(
+                asset_id=f"bg__{bg_name}",
+                kind="background",
+                name=bg_name,
+                relative_path=rel_bg,
+                prompt="bg",
+                seed=2,
+                model="mock",
+                status="approved",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    (assets_dir / "manifest.json").write_text(
+        AssetManifest(updated_at=now, assets=records).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+
+    payload = _valid_story_raw_dict()
+    payload["scenes"] = [
+        {
+            "speaker": "luna",
+            "line": "Let us see how shadows stretch in our bright backyard!",
+            "caption": "Explaining shadows!",
+            "emotion": "explaining",
+            "location": "backyard",
+        },
+        {
+            "speaker": "luna",
+            "line": "I feel excited and proud to share every cool clue!",
+            "caption": "",
+            "emotion": "proud",
+            "location": "night sky",
+        },
+        {
+            "speaker": "luna",
+            "line": "Oh my, look at that sneaky cloud drifting past the moon!",
+            "caption": "Worried look!",
+            "emotion": "worried",
+            "location": "playroom",
+        },
+        {
+            "speaker": "pipo",
+            "line": "I feel shocked and giggling while running after bubbles!",
+            "caption": "Shocked Pipo!",
+            "emotion": "shocked",
+            "location": "garden",
+        },
+    ]
+
+    parsed = parse_script_draft_json(
+        json.dumps(payload),
+        bible=test_config.character_bible,
+        assets=test_config.assets,
+        assets_dir=assets_dir,
+    )
+    assert parsed.scenes[0].emotion == "talking"
+    assert parsed.scenes[0].location == "garden"
+    assert parsed.scenes[1].emotion == "happy"
+    assert parsed.scenes[1].location == "night_sky"
+    assert parsed.scenes[1].on_screen_caption  # empty caption was auto-filled
+    # Luna lacks approved 'sad' -> mapped 'worried' to closest approved Luna pose with warning
+    assert parsed.scenes[2].emotion in {"talking", "happy"}
+    assert parsed.scenes[2].location == "garden"  # 'playroom' -> closest approved 'garden'
+    assert parsed.scenes[3].emotion == "surprised"  # 'shocked' -> 'surprised'
+    assert any("Mapped scene" in rec.message for rec in caplog.records)
+
+    # Also verify SceneComposer maps unapproved emotions/locations with warnings
+    cfg = replace(
+        test_config,
+        settings=test_config.settings.model_copy(
+            update={
+                "storage": test_config.settings.storage.model_copy(
+                    update={"assets_dir": str(assets_dir)}
+                )
+            }
+        ),
+    )
+    composer = SceneComposer.from_assets_dir(cfg)
+    assert composer._select_character_pose("luna", "running").pose in {"happy", "talking"}
+    assert composer._select_character_pose("luna", "giggling").pose in {"happy", "talking"}
+    assert composer._select_background("night sky stars", fallback_index=0).name == "night_sky"
+
+
+def test_catchphrase_repeat_and_filler_rejected(test_config: ConfigBundle) -> None:
+    # 1. Stand-alone filler catchphrase rejected
+    filler_payload = _valid_story_raw_dict()
+    filler_payload["scenes"][0]["line"] = "Ooh, let's find out!"
+    filler_draft = parse_script_draft_json(json.dumps(filler_payload))
+    topic = TopicCandidate(
+        topic_key="filler_check",
+        title="Sharing",
+        theme="Sharing",
+        format_id="moral_mini_story",
+    )
+    filler_res = validate_script_draft(filler_draft, topic=topic, config=test_config)
+    assert any(err.startswith("[catchphrase_filler]") for err in filler_res.hard_errors)
+
+    # 2. Same catchphrase twice in two scenes rejected
+    repeat_payload = _valid_story_raw_dict()
+    repeat_payload["scenes"][3]["speaker"] = "grumpo"
+    repeat_payload["scenes"][3]["line"] = "Hey friends! Mine! Give all blocks right back to me!"
+    repeat_draft = parse_script_draft_json(json.dumps(repeat_payload))
+    repeat_res = validate_script_draft(repeat_draft, topic=topic, config=test_config)
+    assert any(err.startswith("[catchphrase_repeat]") for err in repeat_res.hard_errors)

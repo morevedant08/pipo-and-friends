@@ -1,0 +1,39 @@
+{"title": "Why do stars twinkle at night?",
+  "format_id": "fun_fact",
+  "language": "en",
+  "hook": "Why do stars twinkle?",
+  "hook_type": "curiosity_question",
+  "scenes": [
+    {
+      "speaker": "pipo",
+      "line": "Wait, why do stars twinkle?",
+      "caption": "Pipo looks up at the twinkling stars",
+      "emotion": "surprised",
+      "location": "night_sky"
+    },
+    {
+      "speaker": "luna",
+      "line": "Stars twinkle because Earth's air makes light bend!",
+      "caption": "Luna points to the twinkling stars",
+      "emotion": "talking",
+      "location": "night_sky"
+    },
+    {
+      "speaker": "bobo",
+      "line": "Oopsie! That's so cool!",
+      "caption": "Bobo looks amazed",
+      "emotion": "naughty_grin",
+      "location": "night_sky"
+    },
+    {
+      "speaker": "pipo",
+      "line": "Wow, I never knew that!",
+      "caption": "Pipo looks excited",
+      "emotion": "happy",
+      "location": "night_sky"
+    }
+  ],
+  "lesson": "Stars twinkle because Earth's air makes light bend.",
+  "description": "Learn why stars twinkle at night and how Earth's atmosphere affects light.",
+  "hashtags": ["#PipoAndFriends", "#StarsTwinkle", "#NightSky", "#AstronomyForKids", "#FunFactTime"]
+}

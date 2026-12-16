@@ -1,0 +1,46 @@
+{"title": "Sharing Towers of Fun",  
+  "format_id": "moral_mini_story",  
+  "language": "en",  
+  "hook": "Grumpo has the biggest block!",  
+  "hook_type": "conflict_hook",  
+  "scenes": [  
+    {  
+      "speaker": "pipo",  
+      "line": "Ooh, let's build a tower!",  
+      "caption": "Pipo excited to build a tower.",  
+      "emotion": "happy",  
+      "location": "playground"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Mine! I'll build the tallest!",  
+      "caption": "Grumpo holds onto his blocks.",  
+      "emotion": "naughty_grin",  
+      "location": "playground"  
+    },  
+    {  
+      "speaker": "luna",  
+      "line": "Fun fact time! Two friends can build a taller tower together!",  
+      "caption": "Luna explains about teamwork.",  
+      "emotion": "talking",  
+      "location": "playground"  
+    },  
+    {  
+      "speaker": "pipo",  
+      "line": "Let's share and make it bigger!",  
+      "caption": "Pipo suggests sharing the blocks.",  
+      "emotion": "happy",  
+      "location": "playground"  
+    },  
+    {  
+      "speaker": "grumpo",  
+      "line": "Oopsie! Let's help!",  
+      "caption": "Grumpo joins in the fun.",  
+      "emotion": "naughty_grin",  
+      "location": "playground"  
+    }  
+  ],  
+  "lesson": "Sharing makes our towers grow even higher!",  
+  "description": "Grumpo learns that sharing blocks with friends creates taller towers and more fun!",  
+  "hashtags": ["#PipoAndFriends", "#Shorts", "#SharingIsCaring", "#BuildTogether"]  
+}

@@ -12,6 +12,12 @@ from app.core.logging import get_logger
 from app.providers.mock_image import OUTLINE, load_storybook_font
 from app.schemas.config import CharacterProfile
 from app.schemas.pipeline import AssetManifest, AssetRecord, SceneLine, ScriptDraft, VisualAsset
+from app.scripts.parser import (
+    get_allowed_emotions,
+    get_allowed_locations,
+    map_emotion_to_pose,
+    map_location_to_background,
+)
 from app.visuals.assets import assert_approved_assets_available
 
 logger = get_logger(__name__)
@@ -140,9 +146,12 @@ class SceneComposer:
 
     def _select_background(self, text_hint: str, fallback_index: int) -> AssetRecord:
         lowered = text_hint.lower()
+        approved_bg_names = tuple(sorted(self._approved_backgrounds))
+        allowed_locations = get_allowed_locations(self._config.assets)
+
+        # Prefer direct keyword match across approved backgrounds first
         best_bg_id: str | None = None
         best_score = 0
-
         for bg_spec in self._config.assets.backgrounds:
             if bg_spec.id not in self._approved_backgrounds:
                 continue
@@ -156,10 +165,31 @@ class SceneComposer:
         if best_bg_id is not None:
             return self._approved_backgrounds[best_bg_id]
 
-        ordered = sorted(self._approved_backgrounds.values(), key=lambda r: r.name)
-        return ordered[fallback_index % len(ordered)]
+        # Otherwise try mapping location token / phrase onto closest approved background
+        mapped_bg = map_location_to_background(
+            text_hint.split()[0] if text_hint.strip() else "",
+            allowed_locations=allowed_locations,
+            assets=self._config.assets,
+            approved_backgrounds=approved_bg_names,
+        )
+        if mapped_bg and mapped_bg in self._approved_backgrounds:
+            return self._approved_backgrounds[mapped_bg]
 
-    def _select_character_pose(self, char_id: str, desired_pose: str) -> AssetRecord:
+        ordered = sorted(self._approved_backgrounds.values(), key=lambda r: r.name)
+        chosen = ordered[fallback_index % len(ordered)]
+        logger.warning(
+            "SceneComposer could not match background for hint %r; using approved fallback %r.",
+            text_hint[:80],
+            chosen.name,
+        )
+        return chosen
+
+    def _select_character_pose(
+        self,
+        char_id: str,
+        desired_pose: str,
+        scene_number: int | None = None,
+    ) -> AssetRecord:
         poses = self._approved_characters.get(char_id)
         if not poses:
             raise RuntimeError(
@@ -168,10 +198,34 @@ class SceneComposer:
             )
         if desired_pose in poses:
             return poses[desired_pose]
+
+        approved_pose_keys = tuple(poses.keys())
+        mapped = map_emotion_to_pose(
+            desired_pose,
+            allowed_emotions=get_allowed_emotions(self._config.assets),
+            approved_poses=approved_pose_keys,
+            character_id=char_id,
+            scene_number=scene_number,
+        )
+        if mapped and mapped in poses:
+            return poses[mapped]
+
         for fallback_pose in ("talking", "happy", "walking", "surprised", "sad", "naughty_grin"):
             if fallback_pose in poses:
+                logger.warning(
+                    "SceneComposer fell back for '%s' emotion %r -> approved pose %r.",
+                    char_id,
+                    desired_pose,
+                    fallback_pose,
+                )
                 return poses[fallback_pose]
         first_key = sorted(poses)[0]
+        logger.warning(
+            "SceneComposer fell back for '%s' emotion %r -> first approved pose %r.",
+            char_id,
+            desired_pose,
+            first_key,
+        )
         return poses[first_key]
 
     def _detect_secondary_character(
@@ -204,7 +258,9 @@ class SceneComposer:
         canvas = _fit_background(bg_img, width=width, height=height).convert("RGBA")
 
         desired_pose = infer_pose_for_scene(scene)
-        primary_rec = self._select_character_pose(scene.speaker_id, desired_pose)
+        primary_rec = self._select_character_pose(
+            scene.speaker_id, desired_pose, scene_number=scene.scene_number
+        )
         secondary_id = self._detect_secondary_character(scene, primary_id=scene.speaker_id)
 
         placements: list[CharacterPlacement] = []
@@ -221,7 +277,9 @@ class SceneComposer:
                 )
             )
         else:
-            sec_rec = self._select_character_pose(secondary_id, "happy")
+            sec_rec = self._select_character_pose(
+                secondary_id, "happy", scene_number=scene.scene_number
+            )
             placements.append(
                 CharacterPlacement(
                     character_id=scene.speaker_id,

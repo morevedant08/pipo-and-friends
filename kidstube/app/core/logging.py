@@ -32,7 +32,7 @@ def setup_logging(level: str = "INFO") -> None:
         ):
             logger_obj.disabled = False
 
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(sys.stderr)
     handler.setLevel(numeric_level)
     handler.setFormatter(formatter)
     app_logger.addHandler(handler)
