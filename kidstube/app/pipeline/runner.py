@@ -1,4 +1,4 @@
-"""Environment-agnostic single-video pipeline runner (topic -> script -> voice -> MP4)."""
+"""Environment-agnostic pipeline stages (topic -> script -> voice -> MP4)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from app.core.logging import get_logger
 from app.db.models import RenderJob, SafetyResult, Script, Topic, Video
 from app.providers.factory import ProviderRegistry, build_providers
 from app.render.audio_metrics import AudioValidationError
+from app.render.captions import CaptionOverlay
 from app.render.ffmpeg_renderer import render_short_video
 from app.safety.checker import (
     BasicFrameSafetyChecker,
@@ -26,10 +28,16 @@ from app.safety.checker import (
 from app.schemas.pipeline import (
     MockRunSummary,
     RenderResult,
+    SafetyCheckResult,
     ScriptDraft,
     TopicCandidate,
+    VoiceSynthesisResult,
 )
-from app.scripts.generator import ScriptRejectedError, generate_validated_script
+from app.scripts.generator import (
+    ScriptGenerationOutcome,
+    ScriptRejectedError,
+    generate_validated_script,
+)
 from app.scripts.variety import StoredScriptRef, load_recent_script_refs
 from app.topics.selector import select_mock_topic
 from app.visuals.generator import generate_visual_assets
@@ -39,7 +47,7 @@ logger = get_logger(__name__)
 
 
 class TopicSkippedError(RuntimeError):
-    """Raised when a topic is skipped after failing validation or safety checks."""
+    """Raised when a topic is skipped after failing validation, safety, or audio checks."""
 
     def __init__(
         self,
@@ -62,6 +70,23 @@ class TopicSkippedError(RuntimeError):
         )
 
 
+@dataclass
+class PreparedScriptJob:
+    """Validated script stage state ready for GPU-freed TTS + scene composition + FFmpeg render."""
+
+    run_id: str
+    run_dir: Path
+    topic_candidate: TopicCandidate
+    topic_row: Topic
+    script_draft: ScriptDraft
+    script_row: Script
+    script_safety: SafetyCheckResult
+    script_safety_row: SafetyResult
+    outcome: ScriptGenerationOutcome
+    providers: ProviderRegistry
+    script_sec: float
+
+
 @dataclass(frozen=True)
 class SingleVideoExecution:
     """Complete execution output from one video generation run."""
@@ -78,21 +103,48 @@ class SingleVideoExecution:
     failure_artifacts: list[dict[str, str]] = field(default_factory=list)
     too_short_expanded_count: int = 0
     render_provider: str = "ffmpeg"
+    scene_timings: list[dict[str, Any]] = field(default_factory=list)
+    caption_timings: list[dict[str, Any]] = field(default_factory=list)
+    scene_composition: list[dict[str, Any]] = field(default_factory=list)
 
 
-def execute_single_video_job(
+def _caption_overlay_records(overlays: Sequence[CaptionOverlay]) -> list[dict[str, Any]]:
+    return [
+        {
+            "text": c.text,
+            "speaker_name": c.speaker_name,
+            "start_sec": c.start_sec,
+            "end_sec": c.end_sec,
+            "image_path": c.image_path,
+        }
+        for c in overlays
+    ]
+
+
+def _scene_timing_records(voice: VoiceSynthesisResult) -> list[dict[str, Any]]:
+    return [
+        {
+            "scene_number": s.scene_number,
+            "speaker_id": s.speaker_id,
+            "start_sec": s.start_sec,
+            "end_sec": s.end_sec,
+        }
+        for s in voice.scene_timings
+    ]
+
+
+def prepare_video_script_stage(
     config: ConfigBundle,
     session: Session,
+    *,
     topic_seed_id: str | None = None,
     format_override: str | None = None,
     work_root_dir: Path | None = None,
     providers: ProviderRegistry | None = None,
     recent_scripts: Sequence[StoredScriptRef] | None = None,
-    frame_checker: FrameSafetyChecker | None = None,
     failure_dir: Path | None = None,
-) -> SingleVideoExecution:
-    """Execute one video pipeline job using the active configured providers."""
-    job_t0 = time.perf_counter()
+) -> PreparedScriptJob:
+    """Run Stages 1–3 (topic selection, script generation + retries, script safety)."""
     run_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     run_dir = (work_root_dir or config.artifacts_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -107,7 +159,6 @@ def execute_single_video_job(
         run_dir,
     )
 
-    # 1. Select topic
     topic_candidate = select_mock_topic(
         config=config,
         topic_seed_id=topic_seed_id,
@@ -129,7 +180,6 @@ def execute_single_video_job(
     session.add(topic_row)
     session.flush()
 
-    # 2. Generate, validate, variety-check, and safety-check script (max 3 attempts)
     t_script0 = time.perf_counter()
     history = (
         list(recent_scripts)
@@ -176,7 +226,6 @@ def execute_single_video_job(
         ) from exc
 
     script_draft = outcome.draft
-    prompt_used = outcome.prompt_used
     script_safety = outcome.safety
 
     script_row = Script(
@@ -190,7 +239,7 @@ def execute_single_video_job(
         lesson_or_fact=script_draft.lesson_or_fact,
         description=script_draft.description,
         hashtags_json=script_draft.hashtags,
-        prompt_used=prompt_used,
+        prompt_used=outcome.prompt_used,
         provider_name=active_providers.llm.provider_name,
         attempt_number=outcome.attempt_number,
         spoken_word_count=script_draft.spoken_word_count,
@@ -200,7 +249,6 @@ def execute_single_video_job(
     session.add(script_row)
     session.flush()
 
-    # 3. Record script safety outcome (hard failures never proceed past here)
     script_safety_row = SafetyResult(
         script_id=script_row.id,
         video_id=None,
@@ -234,7 +282,41 @@ def execute_single_video_job(
             attempts=outcome.attempt_number,
         )
 
+    session.commit()
     script_sec = round(time.perf_counter() - t_script0, 3)
+    return PreparedScriptJob(
+        run_id=run_id,
+        run_dir=run_dir,
+        topic_candidate=topic_candidate,
+        topic_row=topic_row,
+        script_draft=script_draft,
+        script_row=script_row,
+        script_safety=script_safety,
+        script_safety_row=script_safety_row,
+        outcome=outcome,
+        providers=active_providers,
+        script_sec=script_sec,
+    )
+
+
+def complete_video_render_stage(
+    config: ConfigBundle,
+    session: Session,
+    prepared: PreparedScriptJob,
+    *,
+    frame_checker: FrameSafetyChecker | None = None,
+) -> SingleVideoExecution:
+    """Run Stages 4–7 (TTS voice, composition, frame safety, FFmpeg render, DB persist)."""
+    active_providers = prepared.providers
+    run_dir = prepared.run_dir
+    run_id = prepared.run_id
+    topic_row = prepared.topic_row
+    topic_candidate = prepared.topic_candidate
+    script_draft = prepared.script_draft
+    script_row = prepared.script_row
+    script_safety = prepared.script_safety
+    script_safety_row = prepared.script_safety_row
+    outcome = prepared.outcome
 
     # 4. Synthesize voice + word timings (enforces [silent_voice] guard)
     t_voice0 = time.perf_counter()
@@ -274,7 +356,7 @@ def execute_single_video_job(
         ) from exc
     voice_sec = round(time.perf_counter() - t_voice0, 3)
 
-    # 5. Compose scene visuals from approved assets (or ephemeral mock assets) + frame safety
+    # 5. Compose scene visuals from approved assets + frame safety
     t_compose0 = time.perf_counter()
     title_asset, scene_assets = generate_visual_assets(
         script=script_draft,
@@ -283,7 +365,6 @@ def execute_single_video_job(
         output_dir=run_dir,
     )
 
-    # 5b. Pre-render frame safety check (failures never proceed to render)
     active_frame_checker = frame_checker or BasicFrameSafetyChecker()
     frame_safety = active_frame_checker.check_frames(
         title_asset=title_asset,
@@ -369,7 +450,7 @@ def execute_single_video_job(
         else "ffmpeg"
     )
 
-    # 7. Persist Video, RenderJob, and ContentAttribute rows (no uploads here)
+    # 7. Persist Video, RenderJob, and ContentAttribute rows
     video_row = Video(
         run_id=run_id,
         script_id=script_row.id,
@@ -393,6 +474,13 @@ def execute_single_video_job(
 
     combined_flagged = script_safety.flagged_for_review or frame_safety.flagged_for_review
     combined_reasons = [*script_safety.reasons, *frame_safety.reasons]
+    caption_records = _caption_overlay_records(caption_overlays)
+    scene_timing_rows = _scene_timing_records(voice_result)
+    composition_rows = [
+        dict(a.composition_details)
+        for a in [title_asset, *scene_assets]
+        if a.composition_details
+    ]
 
     render_job = RenderJob(
         video_id=video_row.id,
@@ -403,16 +491,7 @@ def execute_single_video_job(
         bgm_path=render_result.bgm_audio_path,
         word_timings_json=[w.model_dump() for w in voice_result.word_timings],
         scene_assets_json=[a.model_dump() for a in [title_asset, *scene_assets]],
-        captions_json=[
-            {
-                "text": c.text,
-                "speaker_name": c.speaker_name,
-                "start_sec": c.start_sec,
-                "end_sec": c.end_sec,
-                "image_path": c.image_path,
-            }
-            for c in caption_overlays
-        ],
+        captions_json=caption_records,
         ffmpeg_command=render_result.ffmpeg_command,
         started_at=started_at,
         completed_at=completed_at,
@@ -459,9 +538,9 @@ def execute_single_video_job(
         characters_used=script_draft.characters_used,
         upload_status="not_uploaded_phase_1",
     )
-    total_sec = round(time.perf_counter() - job_t0, 3)
+    total_sec = round(prepared.script_sec + voice_sec + compose_sec + render_sec, 3)
     stage_timings = {
-        "script_sec": script_sec,
+        "script_sec": prepared.script_sec,
         "voice_sec": voice_sec,
         "compose_sec": compose_sec,
         "render_sec": render_sec,
@@ -486,6 +565,47 @@ def execute_single_video_job(
         failure_artifacts=outcome.failure_artifacts,
         too_short_expanded_count=outcome.too_short_expanded_count,
         render_provider=render_provider_name,
+        scene_timings=scene_timing_rows,
+        caption_timings=[
+            {
+                "text": c["text"],
+                "speaker_name": c["speaker_name"],
+                "start_sec": c["start_sec"],
+                "end_sec": c["end_sec"],
+            }
+            for c in caption_records
+        ],
+        scene_composition=composition_rows,
+    )
+
+
+def execute_single_video_job(
+    config: ConfigBundle,
+    session: Session,
+    topic_seed_id: str | None = None,
+    format_override: str | None = None,
+    work_root_dir: Path | None = None,
+    providers: ProviderRegistry | None = None,
+    recent_scripts: Sequence[StoredScriptRef] | None = None,
+    frame_checker: FrameSafetyChecker | None = None,
+    failure_dir: Path | None = None,
+) -> SingleVideoExecution:
+    """Execute one video pipeline job using the active configured providers."""
+    prepared = prepare_video_script_stage(
+        config=config,
+        session=session,
+        topic_seed_id=topic_seed_id,
+        format_override=format_override,
+        work_root_dir=work_root_dir,
+        providers=providers,
+        recent_scripts=recent_scripts,
+        failure_dir=failure_dir,
+    )
+    return complete_video_render_stage(
+        config=config,
+        session=session,
+        prepared=prepared,
+        frame_checker=frame_checker,
     )
 
 

@@ -588,3 +588,354 @@ def test_mock_labelling_refusals_and_purge_mock_cli(
         select(SafetyResult).where(SafetyResult.video_id == int(mock_item["video_id"]))
     ).all() == []
     assert db_session.scalar(select(Script).where(Script.title == "Mock Test Video")) is None
+
+
+def test_batch_stages_llm_once_and_unloads_before_tts(
+    tiny_test_config: ConfigBundle,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+    base = build_providers(tiny_test_config)
+
+    class _TrackingLLM(type(base.llm)):  # type: ignore[misc]
+        def __init__(self) -> None:
+            self._delegate = MockLLMProvider()
+            self.last_model_load_sec = 1.25
+
+        @property
+        def provider_name(self) -> str:
+            return "mock_llm"
+
+        def generate_script(self, *args: Any, **kwargs: Any):
+            events.append("llm_generate")
+            return self._delegate.generate_script(*args, **kwargs)
+
+        def unload(self) -> None:
+            events.append("llm_unload")
+
+    class _TrackingTTS(type(base.tts)):  # type: ignore[misc]
+        def __init__(self) -> None:
+            self._delegate = base.tts
+
+        @property
+        def provider_name(self) -> str:
+            return "mock_tts"
+
+        def synthesize_script(self, *args: Any, **kwargs: Any):
+            events.append("tts_synth")
+            return self._delegate.synthesize_script(*args, **kwargs)
+
+    # Avoid real FFmpeg render during fast order verification; mock render_short_video
+    from app.pipeline import batch as batch_mod
+    from app.pipeline import runner as runner_mod
+    from app.schemas.pipeline import RenderResult
+
+    def _fast_render(
+        title_asset: Any, scene_assets: Any, voice: Any, config: Any, output_dir: Path
+    ):
+        events.append("render")
+        mp4 = output_dir / "short.mp4"
+        thumb = output_dir / "thumb.png"
+        bgm = output_dir / "audio" / "bgm.wav"
+        dbg = output_dir / "audio_debug"
+        dbg.mkdir(parents=True, exist_ok=True)
+        bgm.parent.mkdir(parents=True, exist_ok=True)
+        mp4.write_bytes(b"mp4")
+        Image.new("RGB", (16, 16), (0, 200, 100)).save(thumb)
+        bgm.write_bytes(b"RIFF")
+        (dbg / "voice.wav").write_bytes(b"RIFF")
+        (dbg / "bgm.wav").write_bytes(b"RIFF")
+        (dbg / "audio_report.json").write_text('{"ok": true}', encoding="utf-8")
+        return (
+            RenderResult(
+                video_path=str(mp4),
+                thumbnail_path=str(thumb),
+                bgm_audio_path=str(bgm),
+                duration_sec=32.0,
+                width=270,
+                height=480,
+                fps=10,
+                captions_count=2,
+                audio_debug_dir=str(dbg),
+                audio_report_path=str(dbg / "audio_report.json"),
+            ),
+            [],
+        )
+
+    orig_render = runner_mod.render_short_video
+    runner_mod.render_short_video = _fast_render  # type: ignore[assignment]
+    try:
+        summary = batch_mod.run_batch_pipeline(
+            config=tiny_test_config,
+            session=db_session,
+            n=2,
+            out_dir=tmp_path / "staged_out",
+            providers=ProviderRegistry(
+                llm=_TrackingLLM(),
+                tts=_TrackingTTS(),
+                image=base.image,
+                youtube=base.youtube,
+            ),
+        )
+    finally:
+        runner_mod.render_short_video = orig_render  # type: ignore[assignment]
+
+    assert summary.newly_rendered == 2
+    assert summary.model_load_timings_sec["llm_load_sec"] == 1.25
+    assert events == [
+        "llm_generate",
+        "llm_generate",
+        "llm_unload",
+        "tts_synth",
+        "render",
+        "tts_synth",
+        "render",
+    ]
+
+
+def test_verify_batch_pass_and_fail_reports_and_contact_sheet(
+    test_config: ConfigBundle,
+    tmp_path: Path,
+) -> None:
+    import struct
+    import subprocess
+
+    from app.publish.verify import format_verify_batch_table, verify_batch_directory
+    from app.schemas.pipeline import AssetManifest, AssetRecord
+
+    draft = _sample_script(test_config)
+    speakers_needed = sorted({s.speaker_id for s in draft.scenes} | {"pipo"})
+
+    # Prepare approved manifest matching test_config
+    assets_dir = tmp_path / "assets"
+    (assets_dir / "backgrounds").mkdir(parents=True)
+    Image.new("RGB", (32, 32), (100, 200, 255)).save(
+        assets_dir / "backgrounds" / "garden.png"
+    )
+    asset_records: list[AssetRecord] = [
+        AssetRecord(
+            asset_id="bg__garden",
+            kind="background",
+            character_id=None,
+            pose=None,
+            name="garden",
+            relative_path="backgrounds/garden.png",
+            prompt="garden",
+            seed=2,
+            model="flux2_klein",
+            status="approved",
+            created_at="2026-12-16T00:00:00Z",
+            updated_at="2026-12-16T00:00:00Z",
+        ),
+    ]
+    for idx, cid in enumerate(speakers_needed, start=1):
+        (assets_dir / cid).mkdir(parents=True)
+        Image.new("RGBA", (32, 32), (255, 200, 0, 255)).save(assets_dir / cid / "happy.png")
+        asset_records.append(
+            AssetRecord(
+                asset_id=f"{cid}__happy",
+                kind="character",
+                character_id=cid,
+                pose="happy",
+                name=f"{cid} (happy)",
+                relative_path=f"{cid}/happy.png",
+                prompt=cid,
+                seed=idx,
+                model="flux2_klein",
+                status="approved",
+                created_at="2026-12-16T00:00:00Z",
+                updated_at="2026-12-16T00:00:00Z",
+            )
+        )
+    manifest = AssetManifest(
+        updated_at="2026-12-16T00:00:00Z",
+        assets=asset_records,
+    )
+    (assets_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    updated_storage = test_config.settings.storage.model_copy(
+        update={"assets_dir": str(assets_dir)}
+    )
+    cfg = replace(
+        test_config,
+        settings=test_config.settings.model_copy(update={"storage": updated_storage}),
+    )
+
+    batch_dir = tmp_path / "verify_batch"
+    debug_dir = batch_dir / "audio_debug" / "video_001_good"
+    debug_dir.mkdir(parents=True)
+    mp4_path = batch_dir / "video_001_good.mp4"
+    thumb_path = batch_dir / "video_001_good_thumb.png"
+    Image.new("RGB", (64, 64), (40, 120, 200)).save(thumb_path)
+
+    # Render fast 2-fps 1080x1920 31s MP4 with -18 dB sine audio via lavfi (<0.5s on Mac)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    assert ffmpeg_bin is not None
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=skyblue:s=1080x1920:r=2:d=31.0",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:sample_rate=24000:duration=31.0",
+            "-filter_complex",
+            "[1:a]volume=1.0[aout]",
+            "-map",
+            "0:v",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            str(mp4_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    # Write voice.wav (-18 dB) and bgm.wav (-38 dB)
+    sr = 24000
+    voice_pcm = [int(4500 * math.sin(2 * math.pi * 220 * i / sr)) for i in range(sr * 31)]
+    bgm_pcm = [int(400 * math.sin(2 * math.pi * 440 * i / sr)) for i in range(sr * 31)]
+    for wav_p, pcm in ((debug_dir / "voice.wav", voice_pcm), (debug_dir / "bgm.wav", bgm_pcm)):
+        with wave.open(str(wav_p), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(struct.pack(f"<{len(pcm)}h", *pcm))
+
+    line_metrics = [
+        {
+            "scene_number": i,
+            "speaker_id": "pipo",
+            "voice_id": "am_puck",
+            "word_count": 12,
+            "duration_sec": 4.5,
+            "peak": 0.25,
+            "rms": 0.10,
+            "peak_db": -12.0,
+            "rms_db": -20.0,
+            "sample_rate": sr,
+        }
+        for i in range(1 + len(draft.scenes))
+    ]
+    (debug_dir / "audio_report.json").write_text(
+        json.dumps({"line_metrics": line_metrics}, indent=2), encoding="utf-8"
+    )
+    scene_timings = [
+        {
+            "scene_number": i,
+            "speaker_id": "pipo",
+            "start_sec": round(i * 4.95, 2),
+            "end_sec": round((i + 1) * 4.95, 2),
+        }
+        for i in range(1 + len(draft.scenes))
+    ]
+    caption_timings = [
+        {
+            "text": f"Caption {i}",
+            "speaker_name": "Pipo",
+            "start_sec": round(i * 4.9, 2),
+            "end_sec": round(i * 4.9 + 4.4, 2),
+        }
+        for i in range(1 + len(draft.scenes))
+    ]
+    scene_comp = [
+        {
+            "scene_number": s.scene_number,
+            "speaker_id": s.speaker_id,
+            "requested_emotion": s.emotion,
+            "used_pose": "happy",
+            "character_asset_id": f"{s.speaker_id}__happy",
+            "background_asset_id": "bg__garden",
+            "used_background": "garden",
+            "fallbacks": [],
+        }
+        for s in draft.scenes
+    ]
+    good_meta = BatchVideoMetadata(
+        batch_index=0,
+        run_id="good_run_01",
+        topic_key="stars_good",
+        title=draft.title,
+        description=draft.description,
+        hashtags=draft.hashtags,
+        format_id=draft.format_id,
+        category="evergreen",
+        language=draft.language,
+        hook=draft.hook,
+        hook_type=draft.hook_type,
+        lesson_or_fact=draft.lesson_or_fact,
+        spoken_word_count=draft.spoken_word_count,
+        duration_sec=31.0,
+        width=1080,
+        height=1920,
+        fps=30,
+        characters_used=draft.characters_used,
+        scenes=[
+            sc.model_copy(
+                update={
+                    "emotion": "happy",
+                    "location": "garden",
+                }
+            )
+            for sc in draft.scenes
+        ],
+        video_filename=mp4_path.name,
+        thumbnail_filename=thumb_path.name,
+        providers={
+            "llm": "local_hf_4bit",
+            "tts": "kokoro",
+            "image": "flux2_klein",
+            "render": "ffmpeg",
+            "youtube": "mock",
+        },
+        scene_timings=scene_timings,
+        caption_timings=caption_timings,
+        scene_composition=scene_comp,
+        created_at="2026-12-16T00:00:00Z",
+    )
+    (batch_dir / "video_001_good.json").write_text(
+        good_meta.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    reports_out = tmp_path / "reports"
+    report = verify_batch_directory(batch_dir, cfg, reports_dir=reports_out)
+    table_text = format_verify_batch_table(report)
+    assert report.all_passed is True
+    assert report.passed_videos == 1
+    assert Path(report.contact_sheet_path).exists()
+    assert Path(report.audio_summary_path).exists()
+    assert "Overall: PASS" in table_text
+
+    # Mutate providers to mock -> verify-batch catches failure on check (a)
+    bad_meta = good_meta.model_copy(
+        update={
+            "providers": {
+                "llm": "mock_llm",
+                "tts": "kokoro",
+                "image": "flux2_klein",
+                "render": "ffmpeg",
+            }
+        }
+    )
+    (batch_dir / "video_001_good.json").write_text(
+        bad_meta.model_dump_json(indent=2), encoding="utf-8"
+    )
+    fail_report = verify_batch_directory(batch_dir, cfg, reports_dir=reports_out)
+    assert fail_report.all_passed is False
+    assert fail_report.videos[0].checks["a_providers"].passed is False

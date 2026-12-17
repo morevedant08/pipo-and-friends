@@ -343,6 +343,15 @@ class SceneComposer:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         canvas.convert("RGB").save(output_path, format="PNG")
 
+        fallbacks: list[str] = []
+        if primary_rec.pose != desired_pose:
+            fallbacks.append(
+                f"pose '{scene.emotion or desired_pose}' -> approved pose '{primary_rec.pose}'"
+            )
+        norm_loc = "_".join((scene.location or "").strip().lower().split())
+        if norm_loc and norm_loc != bg_rec.name:
+            fallbacks.append(f"location '{scene.location}' -> background '{bg_rec.name}'")
+
         char_ids = [p.character_id for p in placements]
         return VisualAsset(
             scene_number=scene.scene_number,
@@ -351,6 +360,21 @@ class SceneComposer:
             character_ids=char_ids,
             motion_effect=scene.motion_effect,
             provider_name="scene_composer",
+            composition_details={
+                "scene_number": scene.scene_number,
+                "speaker_id": scene.speaker_id,
+                "requested_emotion": scene.emotion,
+                "inferred_pose": desired_pose,
+                "used_pose": primary_rec.pose or desired_pose,
+                "character_asset_id": primary_rec.asset_id,
+                "character_status": primary_rec.status,
+                "requested_location": scene.location,
+                "used_background": bg_rec.name,
+                "background_asset_id": bg_rec.asset_id,
+                "background_status": bg_rec.status,
+                "secondary_character_id": secondary_id,
+                "fallbacks": fallbacks,
+            },
         )
 
     def compose_title_card(
@@ -450,6 +474,14 @@ class SceneComposer:
             character_ids=[c.id for c in approved_featured],
             motion_effect="zoom_in",
             provider_name="scene_composer",
+            composition_details={
+                "scene_number": 0,
+                "used_background": bg_rec.name,
+                "background_asset_id": bg_rec.asset_id,
+                "background_status": bg_rec.status,
+                "featured_characters": [c.id for c in approved_featured],
+                "fallbacks": [],
+            },
         )
 
     def compose_script(

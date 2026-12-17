@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import os
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -154,6 +156,7 @@ class LocalHF4BitLLMProvider(LLMProvider):
         self.last_raw_output: str | None = None
         self.last_prompt_used: str | None = None
         self.last_generation_truncated: bool = False
+        self.last_model_load_sec: float | None = None
 
     @property
     def provider_name(self) -> str:
@@ -206,11 +209,34 @@ class LocalHF4BitLLMProvider(LLMProvider):
 
         source = self._resolve_model_source()
         logger.info("Loading local_hf_4bit model from '%s' (4bit=%s)", source, self._load_in_4bit)
+        t_load0 = time.perf_counter()
         self._tokenizer = AutoTokenizer.from_pretrained(source)
         model_kwargs: dict[str, Any] = {"device_map": "auto"}
         if quant_config is not None:
             model_kwargs["quantization_config"] = quant_config
         self._model = AutoModelForCausalLM.from_pretrained(source, **model_kwargs)
+        self.last_model_load_sec = round(time.perf_counter() - t_load0, 3)
+        logger.info("Loaded local_hf_4bit model in %.2fs", self.last_model_load_sec)
+
+    def unload(self) -> None:
+        """Release LLM weights and CUDA memory before loading Kokoro TTS."""
+        had_model = self._model is not None or self._tokenizer is not None
+        if self._model is not None:
+            del self._model
+            self._model = None
+        if self._tokenizer is not None:
+            del self._tokenizer
+            self._tokenizer = None
+        gc.collect()
+        try:
+            import torch
+
+            if hasattr(torch, "cuda") and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
+        if had_model:
+            logger.info("Unloaded local_hf_4bit model and freed GPU cache before TTS.")
 
     def _format_chat_prompt(
         self,

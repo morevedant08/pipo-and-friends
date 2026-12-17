@@ -97,6 +97,8 @@ COMMON_IGNORE_PATTERNS = [
     "README*",
 ]
 PIP_FAILURE_TAIL_LINES = 40
+_RUN_T0 = time.perf_counter()
+_ORIG_SUBPROCESS_RUN = subprocess.run
 _SECRET_TOKEN_RE = re.compile(
     r"(KGAT_[A-Za-z0-9._-]+|hf_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
 )
@@ -148,24 +150,51 @@ def run_cmd(
     secrets: tuple[str, ...] = (),
 ) -> None:
     safe_cmd = [_redact_secrets(part, secrets) for part in cmd]
-    print("+", " ".join(safe_cmd))
+    print("+", " ".join(safe_cmd), flush=True)
 
     has_secrets = any(bool(s) for s in secrets)
-    proc = subprocess.run(
+    use_patched_run = subprocess.run is not _ORIG_SUBPROCESS_RUN
+    if has_secrets or use_patched_run:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out_text = _redact_secrets(f"{proc.stdout or ''}\n{proc.stderr or ''}".strip(), secrets)
+        if proc.returncode == 0 and out_text and not use_patched_run:
+            print(out_text, flush=True)
+        if proc.returncode != 0:
+            msg = f"Command failed (code {proc.returncode}): {' '.join(safe_cmd)}"
+            if out_text:
+                msg = f"{msg}\n{out_text}"
+            raise RuntimeError(msg)
+        return
+
+    # Stream merged stdout+stderr via Python stdout so papermill never duplicates stderr lines
+    proc_stream = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
         env=env,
-        capture_output=has_secrets,
-        text=has_secrets,
-        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
     )
-    if proc.returncode != 0:
-        detail = (
-            _redact_secrets(f"{proc.stderr or ''}\n{proc.stdout or ''}".strip(), secrets)
-            if has_secrets
-            else ""
-        )
-        msg = f"Command failed (code {proc.returncode}): {' '.join(safe_cmd)}"
+    tail_lines: list[str] = []
+    if proc_stream.stdout is not None:
+        for raw_line in proc_stream.stdout:
+            clean_line = _redact_secrets(raw_line.rstrip("\r\n"), secrets)
+            print(clean_line, flush=True)
+            tail_lines.append(clean_line)
+            if len(tail_lines) > PIP_FAILURE_TAIL_LINES:
+                tail_lines.pop(0)
+    rc = proc_stream.wait()
+    if rc != 0:
+        detail = "\n".join(tail_lines)
+        msg = f"Command failed (code {rc}): {' '.join(safe_cmd)}"
         if detail:
             msg = f"{msg}\n{detail}"
         raise RuntimeError(msg)
@@ -924,6 +953,8 @@ if MODE == "batch" and not USE_MOCK_PROVIDERS:
 run_cmd(["apt-get", "update", "-qq"])
 run_cmd(["apt-get", "install", "-y", "-qq", "ffmpeg", "espeak-ng"])
 install_kaggle_dependencies(PROJECT_DIR)
+setup_sec = round(time.perf_counter() - _RUN_T0, 2)
+print(f"TIMING setup_sec={setup_sec:.2f}", flush=True)
 
 # %% [markdown]
 # ## 2b. Preflight Check (GPU, Versions, & Imports Before Downloading Models)
@@ -933,6 +964,7 @@ preflight_check(
     mode=MODE,
     project_dir=PROJECT_DIR,
     use_mock=USE_MOCK_PROVIDERS,
+    run_kokoro_smoke=(MODE == "check"),
     tts_model_id=TTS_MODEL_ID,
 )
 
@@ -949,35 +981,6 @@ all_model_targets = {
     "image_flux2_klein_4b": IMAGE_MODEL_ID,
 }
 
-if MODE == "check":
-    print("MODE=check: skipping large LLM / FLUX model downloads (downloading Kokoro-82M only).")
-    if not USE_MOCK_PROVIDERS:
-        download_model_with_checks(
-            label="tts_kokoro",
-            repo_id=TTS_MODEL_ID,
-            target_path=MODELS_DIR / "tts_kokoro",
-            cache_dir=HF_HOME_DIR / "hub",
-            token=hf_token,
-        )
-elif not USE_MOCK_PROVIDERS:
-    selected_keys = (
-        ["image_flux2_klein_4b"] if MODE == "assets" else ["llm_4bit", "tts_kokoro"]
-    )
-    hf_cache_dir = HF_HOME_DIR / "hub"
-    for label in selected_keys:
-        repo_id = all_model_targets[label]
-        download_model_with_checks(
-            label=label,
-            repo_id=repo_id,
-            target_path=MODELS_DIR / label,
-            cache_dir=hf_cache_dir,
-            token=hf_token,
-        )
-
-# %% [markdown]
-# ## 4. Execute `MODE=check`, `MODE=assets`, or `MODE=batch` (outputs only in `/kaggle/working`)
-
-# %%
 env = os.environ.copy()
 env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
 env["HF_HOME"] = str(HF_HOME_DIR)
@@ -990,27 +993,95 @@ base_cli = [sys.executable, "-m", "app.cli"]
 if not USE_MOCK_PROVIDERS:
     base_cli.extend(["--settings", "config/settings.kaggle.yaml"])
 
+download_timings_sec: dict[str, float] = {}
+voice_check_sec = 0.0
+batch_sec = 0.0
+
+if MODE == "check":
+    print("MODE=check: skipping large LLM / FLUX model downloads (downloading Kokoro-82M only).")
+    if not USE_MOCK_PROVIDERS:
+        t_dl = time.perf_counter()
+        download_model_with_checks(
+            label="tts_kokoro",
+            repo_id=TTS_MODEL_ID,
+            target_path=MODELS_DIR / "tts_kokoro",
+            cache_dir=HF_HOME_DIR / "hub",
+            token=hf_token,
+        )
+        download_timings_sec["tts_kokoro"] = round(time.perf_counter() - t_dl, 2)
+elif not USE_MOCK_PROVIDERS:
+    selected_keys = (
+        ["image_flux2_klein_4b"] if MODE == "assets" else ["tts_kokoro", "llm_4bit"]
+    )
+    hf_cache_dir = HF_HOME_DIR / "hub"
+    for label in selected_keys:
+        repo_id = all_model_targets[label]
+        t_dl = time.perf_counter()
+        download_model_with_checks(
+            label=label,
+            repo_id=repo_id,
+            target_path=MODELS_DIR / label,
+            cache_dir=hf_cache_dir,
+            token=hf_token,
+        )
+        download_timings_sec[label] = round(time.perf_counter() - t_dl, 2)
+        # Run real-Kokoro per-character voice test as soon as Kokoro finishes in MODE=batch;
+        # abort early before downloading/running the batch if any character voice is silent.
+        if MODE == "batch" and label == "tts_kokoro":
+            t_vc = time.perf_counter()
+            voice_check_dir = BATCH_OUT_DIR / "audio_debug" / "voice_check"
+            voice_check_dir.mkdir(parents=True, exist_ok=True)
+            print("=== REAL KOKORO CHARACTER VOICE CHECK ===")
+            run_cmd(
+                [*base_cli, "voice-check", "--out", str(voice_check_dir)],
+                cwd=PROJECT_DIR,
+                env=env,
+            )
+            voice_check_sec = round(time.perf_counter() - t_vc, 2)
+            print(f"TIMING voice_check_sec={voice_check_sec:.2f}", flush=True)
+
+if download_timings_sec:
+    print(f"TIMING model_downloads_sec={json.dumps(download_timings_sec)}", flush=True)
+
+# %% [markdown]
+# ## 4. Execute `MODE=check`, `MODE=assets`, or `MODE=batch` (outputs only in `/kaggle/working`)
+
+# %%
 if MODE == "check":
     if USE_MOCK_PROVIDERS:
         active_out: Path | None = None
         print("MODE=check complete (mock mode skipped Kokoro voice WAV generation).")
     else:
+        t_vc = time.perf_counter()
         CHECK_OUT_DIR.mkdir(parents=True, exist_ok=True)
         check_cmd = [*base_cli, "voice-check", "--out", str(CHECK_OUT_DIR)]
         run_cmd(check_cmd, cwd=PROJECT_DIR, env=env)
+        voice_check_sec = round(time.perf_counter() - t_vc, 2)
         active_out = CHECK_OUT_DIR
 elif MODE == "assets":
+    t_b = time.perf_counter()
     ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
     assets_cmd = [*base_cli, "build-assets", "--only-missing", "--out", str(ASSETS_OUT_DIR)]
     run_cmd(assets_cmd, cwd=PROJECT_DIR, env=env)
+    batch_sec = round(time.perf_counter() - t_b, 2)
     active_out = ASSETS_OUT_DIR
 else:
+    t_b = time.perf_counter()
     BATCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
     batch_cmd = [*base_cli, "batch", "--n", str(BATCH_N), "--out", str(BATCH_OUT_DIR)]
     run_cmd(batch_cmd, cwd=PROJECT_DIR, env=env)
+    batch_sec = round(time.perf_counter() - t_b, 2)
     active_out = BATCH_OUT_DIR
 
 # %%
+total_elapsed_sec = round(time.perf_counter() - _RUN_T0, 2)
+print(
+    f"=== KAGGLE TIMING SUMMARY === setup_sec={setup_sec:.2f} | "
+    f"downloads_sec={json.dumps(download_timings_sec)} | "
+    f"voice_check_sec={voice_check_sec:.2f} | run_sec={batch_sec:.2f} | "
+    f"total_sec={total_elapsed_sec:.2f}",
+    flush=True,
+)
 if active_out is not None:
     print(f"\nGenerated outputs in {active_out}:")
     for path in sorted(active_out.rglob("*")):

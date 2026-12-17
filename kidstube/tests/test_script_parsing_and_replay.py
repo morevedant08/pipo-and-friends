@@ -984,26 +984,49 @@ def test_emotion_and_location_mapping_against_manifest_and_warnings(
 
 
 def test_catchphrase_repeat_and_filler_rejected(test_config: ConfigBundle) -> None:
-    # 1. Stand-alone filler catchphrase rejected
-    filler_payload = _valid_story_raw_dict()
-    filler_payload["scenes"][0]["line"] = "Ooh, let's find out!"
-    filler_draft = parse_script_draft_json(json.dumps(filler_payload))
     topic = TopicCandidate(
-        topic_key="filler_check",
+        topic_key="catchphrase_check",
         title="Sharing",
         theme="Sharing",
         format_id="moral_mini_story",
     )
-    filler_res = validate_script_draft(filler_draft, topic=topic, config=test_config)
-    assert any(err.startswith("[catchphrase_filler]") for err in filler_res.hard_errors)
 
-    # 2. Same catchphrase twice in two scenes rejected
-    repeat_payload = _valid_story_raw_dict()
-    repeat_payload["scenes"][3]["speaker"] = "grumpo"
-    repeat_payload["scenes"][3]["line"] = "Hey friends! Mine! Give all blocks right back to me!"
-    repeat_draft = parse_script_draft_json(json.dumps(repeat_payload))
-    repeat_res = validate_script_draft(repeat_draft, topic=topic, config=test_config)
-    assert any(err.startswith("[catchphrase_repeat]") for err in repeat_res.hard_errors)
+    # 1. A character may say their own catchphrase once without hard failure
+    own_once_payload = _valid_story_raw_dict()
+    own_once_payload["scenes"][0]["line"] = "Ooh, let's find out!"
+    own_once_draft = parse_script_draft_json(json.dumps(own_once_payload))
+    own_once_res = validate_script_draft(own_once_draft, topic=topic, config=test_config)
+    assert not any(err.startswith("[catchphrase") for err in own_once_res.hard_errors)
+
+    # 2. Partial match ("Let's help!") & repeated short word ("Mine!") are warnings, not failures
+    warn_payload = _valid_story_raw_dict()
+    warn_payload["scenes"][0]["line"] = (
+        "Let's help build a very tall rainbow castle right here in the garden!"
+    )
+    warn_payload["scenes"][1]["line"] = (
+        "Hey friends! Mine! Give those blocks back to me right now!"
+    )
+    warn_payload["scenes"][3]["speaker"] = "grumpo"
+    warn_payload["scenes"][3]["line"] = (
+        "Wait a second! Mine! I want every single block to stay tall!"
+    )
+    warn_draft = parse_script_draft_json(json.dumps(warn_payload))
+    warn_res = validate_script_draft(warn_draft, topic=topic, config=test_config)
+    assert not any(err.startswith("[catchphrase") for err in warn_res.hard_errors)
+    assert len(warn_res.warnings) >= 1
+
+    # 3. Repeating a FULL multi-word catchphrase > 1 time is still caught
+    multi_repeat = _valid_story_raw_dict()
+    multi_repeat["scenes"][0]["line"] = (
+        "Whoa! Ooh, let's find out how fast blocks stack up today!"
+    )
+    multi_repeat["scenes"][2]["speaker"] = "pipo"
+    multi_repeat["scenes"][2]["line"] = (
+        "Now friend, Ooh, let's find out if teamwork reaches the sky!"
+    )
+    multi_draft = parse_script_draft_json(json.dumps(multi_repeat))
+    multi_res = validate_script_draft(multi_draft, topic=topic, config=test_config)
+    assert any(err.startswith("[catchphrase_repeat]") for err in multi_res.hard_errors)
 
 
 def test_two_expand_rounds_without_consuming_regen_attempts(

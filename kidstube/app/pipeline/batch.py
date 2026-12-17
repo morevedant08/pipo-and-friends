@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.db.models import Video
-from app.pipeline.runner import TopicSkippedError, execute_single_video_job
+from app.pipeline.runner import (
+    PreparedScriptJob,
+    TopicSkippedError,
+    complete_video_render_stage,
+    prepare_video_script_stage,
+)
 from app.providers.factory import ProviderRegistry, build_providers
 from app.safety.checker import FrameSafetyChecker
 from app.schemas.pipeline import (
@@ -56,6 +63,55 @@ def _is_item_valid_on_disk(item: BatchCheckpointItem) -> bool:
     return Path(item.video_path).exists() and Path(item.metadata_path).exists()
 
 
+def _release_llm_vram(llm_provider: Any) -> None:
+    """Unload cached LLM weights and release CUDA memory before Kokoro TTS loads."""
+    if hasattr(llm_provider, "unload"):
+        llm_provider.unload()
+        return
+    gc.collect()
+    try:
+        import torch
+
+        if hasattr(torch, "cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def _record_skip(
+    *,
+    idx: int,
+    n: int,
+    exc: TopicSkippedError,
+    checkpoint: BatchCheckpoint,
+    checkpoint_path: Path,
+) -> None:
+    artifacts = list(getattr(exc, "failure_artifacts", []) or [])
+    detail_reason = exc.skip_reason
+    if artifacts:
+        latest = artifacts[-1]
+        checkpoint.failure_artifacts[str(idx)] = artifacts
+        preview_text = latest.get("preview", "")[:300]
+        detail_reason = (
+            f"{exc.skip_reason} "
+            f"[artifact={latest.get('path', '')} preview={preview_text!r}]"
+        )
+    logger.warning(
+        "Skipping batch item %d/%d (%s): %s",
+        idx + 1,
+        n,
+        exc.skip_category,
+        detail_reason,
+    )
+    checkpoint.skipped_indices[str(idx)] = detail_reason
+    checkpoint.failed_indices[str(idx)] = detail_reason
+    checkpoint.skip_counts_by_reason[exc.skip_category] = (
+        checkpoint.skip_counts_by_reason.get(exc.skip_category, 0) + 1
+    )
+    checkpoint.updated_at = datetime.now(UTC).isoformat()
+    _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
+
+
 def run_batch_pipeline(
     config: ConfigBundle,
     session: Session,
@@ -66,7 +122,7 @@ def run_batch_pipeline(
     providers: ProviderRegistry | None = None,
     frame_checker: FrameSafetyChecker | None = None,
 ) -> BatchRunSummary:
-    """Render N Shorts into `out_dir`, checkpointing after every completed video."""
+    """Render N Shorts into `out_dir`, staging LLM scripts once then freeing VRAM before TTS."""
     if n < 1:
         raise ValueError("Batch size --n must be >= 1.")
 
@@ -100,7 +156,10 @@ def run_batch_pipeline(
         "render_sec": 0.0,
         "total_sec": 0.0,
     }
+    model_load_timings: dict[str, float] = {}
 
+    # Stage A: generate & validate all pending scripts while LLM is loaded once in GPU VRAM
+    prepared_jobs: list[tuple[int, str | None, PreparedScriptJob]] = []
     for idx in range(n):
         if idx in existing_by_idx:
             resumed_skipped += 1
@@ -114,48 +173,70 @@ def run_batch_pipeline(
 
         seed = seeds[idx % len(seeds)] if seeds else None
         seed_id = seed.id if seed else None
-        # Rotate through remaining formats once we cycle past seed count
         chosen_format = format_override
         if chosen_format is None and idx >= len(seeds) and formats:
             chosen_format = formats[idx % len(formats)].id
 
-        logger.info("Rendering batch item %d/%d (seed=%s)...", idx + 1, n, seed_id)
+        logger.info("Generating script for batch item %d/%d (seed=%s)...", idx + 1, n, seed_id)
         try:
-            execution = execute_single_video_job(
+            prepared = prepare_video_script_stage(
                 config=config,
                 session=session,
                 topic_seed_id=seed_id,
                 format_override=chosen_format,
                 work_root_dir=work_root,
                 providers=active_providers,
-                frame_checker=frame_checker,
                 failure_dir=resolved_out / "failures",
             )
         except TopicSkippedError as exc:
-            artifacts = list(getattr(exc, "failure_artifacts", []) or [])
-            detail_reason = exc.skip_reason
-            if artifacts:
-                latest = artifacts[-1]
-                checkpoint.failure_artifacts[str(idx)] = artifacts
-                preview_text = latest.get("preview", "")[:300]
-                detail_reason = (
-                    f"{exc.skip_reason} "
-                    f"[artifact={latest.get('path', '')} preview={preview_text!r}]"
-                )
-            logger.warning(
-                "Skipping batch item %d/%d (%s): %s",
-                idx + 1,
-                n,
-                exc.skip_category,
-                detail_reason,
+            _record_skip(
+                idx=idx,
+                n=n,
+                exc=exc,
+                checkpoint=checkpoint,
+                checkpoint_path=checkpoint_path,
             )
-            checkpoint.skipped_indices[str(idx)] = detail_reason
-            checkpoint.failed_indices[str(idx)] = detail_reason
-            checkpoint.skip_counts_by_reason[exc.skip_category] = (
-                checkpoint.skip_counts_by_reason.get(exc.skip_category, 0) + 1
-            )
+            continue
+        except Exception as exc:
+            checkpoint.failed_indices[str(idx)] = str(exc)
             checkpoint.updated_at = datetime.now(UTC).isoformat()
             _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
+            raise
+        prepared_jobs.append((idx, seed_id, prepared))
+
+    llm_load_sec = getattr(active_providers.llm, "last_model_load_sec", None)
+    if isinstance(llm_load_sec, (int, float)):
+        model_load_timings["llm_load_sec"] = round(float(llm_load_sec), 3)
+
+    # Free LLM VRAM cleanly before Kokoro TTS loads
+    _release_llm_vram(active_providers.llm)
+
+    # Stage B: synthesize voice, compose approved assets, and render MP4s
+    for idx, seed_id, prepared in prepared_jobs:
+        logger.info(
+            "Rendering batch item %d/%d (seed=%s, title='%s')...",
+            idx + 1,
+            n,
+            seed_id,
+            prepared.script_draft.title,
+        )
+        try:
+            execution = complete_video_render_stage(
+                config=config,
+                session=session,
+                prepared=prepared,
+                frame_checker=frame_checker,
+            )
+        except TopicSkippedError as exc:
+            if not keep_work_dirs and prepared.run_dir.exists():
+                shutil.rmtree(prepared.run_dir, ignore_errors=True)
+            _record_skip(
+                idx=idx,
+                n=n,
+                exc=exc,
+                checkpoint=checkpoint,
+                checkpoint_path=checkpoint_path,
+            )
             continue
         except Exception as exc:
             checkpoint.failed_indices[str(idx)] = str(exc)
@@ -176,7 +257,6 @@ def run_batch_pipeline(
                 dest_debug = resolved_out / "audio_debug" / stem
                 shutil.copytree(src_debug, dest_debug, dirs_exist_ok=True)
 
-        # Update DB video row paths to point to the final exported MP4 & thumbnail
         video_row = session.get(Video, execution.summary.video_id)
         if video_row is not None:
             video_row.video_path = str(final_mp4)
@@ -218,6 +298,9 @@ def run_batch_pipeline(
             safety_flagged=execution.safety_flagged,
             safety_reasons=execution.safety_reasons,
             stage_timings=execution.stage_timings,
+            scene_timings=execution.scene_timings,
+            caption_timings=execution.caption_timings,
+            scene_composition=execution.scene_composition,
             created_at=datetime.now(UTC).isoformat(),
         )
         _atomic_write_text(final_meta, meta.model_dump_json(indent=2))
@@ -249,7 +332,17 @@ def run_batch_pipeline(
         _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
 
         newly_rendered += 1
-        logger.info("Checkpointed batch index %d/%d -> %s", idx + 1, n, final_mp4)
+        logger.info(
+            "Batch video %d/%d timings (%s): %s",
+            idx + 1,
+            n,
+            stem,
+            execution.stage_timings,
+        )
+
+    tts_load_sec = getattr(active_providers.tts, "last_model_load_sec", None)
+    if isinstance(tts_load_sec, (int, float)):
+        model_load_timings["tts_load_sec"] = round(float(tts_load_sec), 3)
 
     if not keep_work_dirs and work_root.exists() and not any(work_root.iterdir()):
         work_root.rmdir()
@@ -260,10 +353,11 @@ def run_batch_pipeline(
             stage_summary[f"total_{k}"] = round(total_v, 3)
             stage_summary[f"avg_{k}"] = round(total_v / newly_rendered, 3)
     logger.info(
-        "Batch stage timings (%d rendered, too_short_expanded=%d): %s",
+        "Batch timings (%d rendered, model_load=%s, stages=%s, too_short_expanded=%d)",
         newly_rendered,
-        checkpoint.too_short_expanded,
+        model_load_timings,
         stage_summary,
+        checkpoint.too_short_expanded,
     )
 
     final_items = [existing_by_idx[k] for k in sorted(existing_by_idx) if k < n]
@@ -279,5 +373,6 @@ def run_batch_pipeline(
         skip_counts_by_reason=dict(checkpoint.skip_counts_by_reason),
         too_short_expanded=checkpoint.too_short_expanded,
         stage_timings_sec=stage_summary,
+        model_load_timings_sec=model_load_timings,
         items=final_items,
     )

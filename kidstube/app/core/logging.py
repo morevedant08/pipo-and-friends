@@ -31,6 +31,9 @@ def setup_logging(level: str = "INFO") -> None:
             logger_obj, logging.Logger
         ):
             logger_obj.disabled = False
+            if logger_name != "app":
+                logger_obj.handlers.clear()
+                logger_obj.propagate = True
 
     handler = logging.StreamHandler(sys.stderr)
     handler.setLevel(numeric_level)

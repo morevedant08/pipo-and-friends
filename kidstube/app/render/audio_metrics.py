@@ -183,6 +183,7 @@ def resample_wav_to_mono_pcm16(
     *,
     target_sample_rate: int = 24000,
     duration_sec: float | None = None,
+    gain_db: float = 0.0,
     ffmpeg_bin: str | None = None,
 ) -> Path:
     """Normalize any WAV into 16-bit mono PCM at `target_sample_rate` (default 24 kHz)."""
@@ -191,6 +192,8 @@ def resample_wav_to_mono_pcm16(
         raise RuntimeError("Required binary 'ffmpeg' was not found on PATH.")
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     filters = [f"aresample={target_sample_rate}:async=1"]
+    if abs(gain_db) >= 0.05:
+        filters.append(f"volume={gain_db:.3f}dB")
     if duration_sec is not None:
         dur_str = f"{max(duration_sec, 0.05):.3f}"
         filters.append(f"apad=whole_dur={dur_str}")

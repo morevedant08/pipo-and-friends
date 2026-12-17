@@ -128,8 +128,11 @@ kidstube fetch
 # Or override kernel explicitly:
 python -m app.cli fetch --kernel <kaggle-username>/<kernel-slug>
 
-# Or import an already-downloaded local batch directory:
+# Import an already-downloaded local batch directory:
 python -m app.cli fetch --from-dir ./artifacts/batch_local
+
+# Run automated acceptance checks (a-f) + generate contact_sheet.png & audio_summary.json:
+kidstube verify-batch data/fetched_batches/kidstube_batch
 ```
 
 ### 4. Review Queue UI & CLI (`review`)

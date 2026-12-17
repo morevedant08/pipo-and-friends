@@ -27,6 +27,7 @@ from app.publish.review_queue import (
     purge_mock_videos,
     set_review_decision,
 )
+from app.publish.verify import format_verify_batch_table, verify_batch_directory
 from app.scripts.eval import format_eval_report, run_script_evaluation
 from app.scripts.generator import format_script_replay_report, replay_raw_script
 from app.visuals.assets import (
@@ -288,6 +289,26 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Language code override (defaults to settings.channel.default_language)",
     )
+
+    verify_cmd = sub.add_parser(
+        "verify-batch",
+        help="Run automated acceptance checks (a-f) + contact_sheet.png on a batch folder",
+    )
+    verify_cmd.add_argument(
+        "dir",
+        help="Batch directory (e.g. data/fetched_batches/kidstube_batch)",
+    )
+    verify_cmd.add_argument(
+        "--reports-dir",
+        default=None,
+        help="Optional directory to write contact_sheet.png and audio_summary.json",
+    )
+    verify_cmd.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit full structured JSON verification report",
+    )
     return parser
 
 
@@ -545,6 +566,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(voice_report, indent=2))
         return 0
+
+    if args.command == "verify-batch":
+        report_dir = Path(args.reports_dir) if args.reports_dir else None
+        verify_report = verify_batch_directory(
+            Path(args.dir),
+            config=config,
+            reports_dir=report_dir,
+        )
+        if args.as_json:
+            print(verify_report.model_dump_json(indent=2))
+        else:
+            print(format_verify_batch_table(verify_report))
+        return 0 if verify_report.all_passed else 1
 
     parser.print_help()
     return 1

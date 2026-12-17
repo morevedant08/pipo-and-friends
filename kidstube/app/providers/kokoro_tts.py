@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import struct
+import time
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -314,6 +315,7 @@ class KokoroTTSProvider(TTSProvider):
         self._require_espeak = require_espeak
         self._pipelines: dict[str, Any] = {}
         self._active_local_dir: Path | None = None
+        self.last_model_load_sec: float | None = None
 
     @property
     def provider_name(self) -> str:
@@ -409,6 +411,7 @@ class KokoroTTSProvider(TTSProvider):
 
         local_dir = self._resolve_local_kokoro_dir()
         self._active_local_dir = local_dir
+        t_load0 = time.perf_counter()
         if local_dir is not None:
             config_path, weights_path = validate_kokoro_local_dir(local_dir)
             kmodel_cls = getattr(kokoro_pkg, "KModel", None)
@@ -454,6 +457,8 @@ class KokoroTTSProvider(TTSProvider):
             except TypeError:
                 pipe = KPipeline(lang_code=lang_code)
 
+        self.last_model_load_sec = round(time.perf_counter() - t_load0, 3)
+        logger.info("Loaded KokoroTTSProvider model in %.2fs", self.last_model_load_sec)
         self._pipelines[lang_code] = pipe
         return pipe
 

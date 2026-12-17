@@ -129,6 +129,7 @@ class VisualAsset(BaseModel):
     character_ids: list[str]
     motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
     provider_name: str
+    composition_details: dict[str, Any] = Field(default_factory=dict)
 
 
 class RenderResult(BaseModel):
@@ -170,6 +171,7 @@ class ScriptValidationResult(BaseModel):
     passed: bool
     hard_errors: list[str] = Field(default_factory=list)
     review_flags: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     max_similarity: float = 0.0
     similar_script_title: str | None = None
     hook_type_count_in_window: int = 0
@@ -261,6 +263,9 @@ class BatchVideoMetadata(BaseModel):
     safety_flagged: bool = False
     safety_reasons: list[str] = Field(default_factory=list)
     stage_timings: dict[str, float] = Field(default_factory=dict)
+    scene_timings: list[dict[str, Any]] = Field(default_factory=list)
+    caption_timings: list[dict[str, Any]] = Field(default_factory=list)
+    scene_composition: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str
 
 
@@ -307,6 +312,7 @@ class BatchRunSummary(BaseModel):
     skip_counts_by_reason: dict[str, int] = Field(default_factory=dict)
     too_short_expanded: int = 0
     stage_timings_sec: dict[str, float] = Field(default_factory=dict)
+    model_load_timings_sec: dict[str, float] = Field(default_factory=dict)
     items: list[BatchCheckpointItem]
 
 

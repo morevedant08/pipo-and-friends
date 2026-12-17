@@ -763,7 +763,7 @@ def test_hf_download_disables_xet_checks_space_filters_and_retries(
     script_text = (PACKAGE_ROOT / "kaggle" / "run_batch_kaggle.py").read_text(encoding="utf-8")
     sec3_block = script_text.split("# ## 3.", 1)[1].split("# ## 4.", 1)[0]
     assert '["image_flux2_klein_4b"] if MODE == "assets"' in sec3_block
-    assert '["llm_4bit", "tts_kokoro"]' in sec3_block
+    assert '["tts_kokoro", "llm_4bit"]' in sec3_block
 
     # Fake huggingface_hub checking HfApi model_info, >=1.3x disk space guard, and 3x retries
     fake_siblings = [

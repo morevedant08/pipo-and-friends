@@ -414,11 +414,31 @@ def render_short_video(
 
     voice_src = Path(voice.combined_audio_path)
     voice_input_stats = measure_wav_stats(voice_src, max_duration_sec=total_duration)
+    raw_speech_rms_db = (
+        voice_input_stats.active_rms_db
+        if voice_input_stats.active_rms_db is not None
+        else voice_input_stats.rms_db
+    )
+    if voice_input_stats.peak < 0.02 or raw_speech_rms_db < -50.5:
+        raise AudioValidationError(
+            "silent_voice",
+            f"Input voice track is silent (peak={voice_input_stats.peak:.4f}, "
+            f"speech_rms_db={raw_speech_rms_db:.2f} dBFS).",
+        )
+
+    # Normalize speech gently toward -18.0 dBFS active RMS (preserving -0.7 dBFS peak headroom)
+    # so final MP4 mean volume lands cleanly within [-30, -14] dB without clipping.
+    max_safe_voice_gain_db = -0.7 - voice_input_stats.peak_db
+    voice_gain_db = round(
+        min(max_safe_voice_gain_db, max(-6.0, -18.0 - raw_speech_rms_db)),
+        3,
+    )
     resample_wav_to_mono_pcm16(
         voice_src,
         debug_voice_wav,
         target_sample_rate=target_sr,
         duration_sec=total_duration,
+        gain_db=voice_gain_db,
         ffmpeg_bin=ffmpeg_bin,
     )
     debug_voice_stats = measure_wav_stats(debug_voice_wav)
@@ -568,6 +588,7 @@ def render_short_video(
         "line_metrics": [m.model_dump() for m in voice.line_metrics],
         "voice_stats": {
             "duration_sec": debug_voice_stats.duration_sec,
+            "voice_gain_db": voice_gain_db,
             "peak": debug_voice_stats.peak,
             "rms": debug_voice_stats.rms,
             "peak_db": debug_voice_stats.peak_db,

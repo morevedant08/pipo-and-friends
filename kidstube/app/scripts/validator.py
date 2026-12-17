@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 
 from app.core.config import ConfigBundle
+from app.core.logging import get_logger
 from app.schemas.config import AssetsConfig, CharacterBible
 from app.schemas.pipeline import ScriptDraft, ScriptValidationResult, TopicCandidate
 from app.scripts.parser import (
@@ -20,6 +21,7 @@ from app.scripts.variety import StoredScriptRef, evaluate_variety
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
 _WORD_ALPHA_RE = re.compile(r"[a-zA-Z']+")
+logger = get_logger(__name__)
 PROMPT_EXAMPLE_LINES: tuple[str, ...] = (
     "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
     "SAMPLE_ONLY: Blue paper butterflies danced beside our cardboard rocketship!",
@@ -161,21 +163,17 @@ def _check_reading_level(
     return errors
 
 
-def _catchphrase_markers(bible: CharacterBible) -> list[tuple[str, str, str]]:
-    """Build (character_id, character_name, signature_phrase) rules from the bible."""
+def _partial_catchphrase_markers(bible: CharacterBible) -> list[tuple[str, str, str]]:
+    """Collect partial multi-word sub-clauses (warnings only) inside catchphrases."""
     markers: list[tuple[str, str, str]] = []
     for char in bible.characters:
         full = char.catchphrase.strip()
-        if full:
-            markers.append((char.id, char.name, full))
+        full_norm = full.lower()
         for seg in re.split(r"[.!?]+", full):
             cleaned = seg.strip()
-            if not cleaned:
+            if not cleaned or cleaned.lower() == full_norm:
                 continue
-            # Avoid matching generic short words like plain "mine" unless punctuated "Mine!"
-            if len(cleaned.split()) == 1 and cleaned.lower() == "mine":
-                markers.append((char.id, char.name, "mine!"))
-            elif len(cleaned) >= 5:
+            if len(re.findall(r"[a-zA-Z']+", cleaned)) >= 2:
                 markers.append((char.id, char.name, cleaned))
     return markers
 
@@ -184,9 +182,16 @@ def _phrase_matches_text(phrase: str, text_lower: str) -> bool:
     phrase_lower = phrase.strip().lower()
     if not phrase_lower:
         return False
+    if _is_multi_word_catchphrase(phrase_lower):
+        core = phrase_lower.rstrip(".!?")
+        return bool(re.search(rf"(?<!\w){re.escape(core)}(?!\w)", text_lower))
     if phrase_lower.endswith("!"):
         return bool(re.search(rf"(?<!\w){re.escape(phrase_lower)}", text_lower))
     return bool(re.search(rf"(?<!\w){re.escape(phrase_lower)}(?!\w)", text_lower))
+
+
+def _is_multi_word_catchphrase(phrase: str) -> bool:
+    return len(_WORD_ALPHA_RE.findall(phrase)) >= 2
 
 
 def _check_cast_and_catchphrases(
@@ -196,12 +201,13 @@ def _check_cast_and_catchphrases(
     *,
     approved_poses_by_char: dict[str, tuple[str, ...]] | None = None,
     approved_backgrounds: tuple[str, ...] = (),
-) -> list[tuple[str, str]]:
+) -> tuple[list[tuple[str, str]], list[str]]:
     errors: list[tuple[str, str]] = []
+    warnings: list[str] = []
     allowed_ids = bible.character_ids()
     allowed_emotions = get_allowed_emotions(assets)
     allowed_locations = get_allowed_locations(assets)
-    markers = _catchphrase_markers(bible)
+    partial_markers = _partial_catchphrase_markers(bible)
     manifest_poses = approved_poses_by_char or {}
     full_catchphrases: list[tuple[str, str, str]] = [
         (c.id, c.name, c.catchphrase.strip())
@@ -267,69 +273,80 @@ def _check_cast_and_catchphrases(
             )
 
         line_lower = scene.line.lower()
-        wrong_owner_ids: set[str] = set()
-        for owner_id, owner_name, phrase in markers:
-            if owner_id == scene.speaker_id or owner_id in wrong_owner_ids:
+        wrong_full_owners: set[str] = set()
+        for owner_id, owner_name, full_phrase in full_catchphrases:
+            if owner_id == scene.speaker_id or owner_id in wrong_full_owners:
                 continue
-            if _phrase_matches_text(phrase, line_lower):
-                wrong_owner_ids.add(owner_id)
-                errors.append(
-                    (
-                        "catchphrase_mismatch",
-                        f"Scene {scene.scene_number} gives {owner_name}'s catchphrase "
-                        f"('{phrase}') to {profile.name}. "
-                        "Keep catchphrases true to each character.",
+            if _phrase_matches_text(full_phrase, line_lower):
+                wrong_full_owners.add(owner_id)
+                if _is_multi_word_catchphrase(full_phrase):
+                    errors.append(
+                        (
+                            "catchphrase_mismatch",
+                            f"Scene {scene.scene_number} gives {owner_name}'s full catchphrase "
+                            f"('{full_phrase}') to {profile.name}. "
+                            "Keep catchphrases true to each character.",
+                        )
                     )
+                else:
+                    warnings.append(
+                        f"Catchphrase note: Scene {scene.scene_number} ({profile.name}) uses "
+                        f"{owner_name}'s short word ('{full_phrase}')."
+                    )
+
+        for owner_id, owner_name, part_phrase in partial_markers:
+            if owner_id == scene.speaker_id or owner_id in wrong_full_owners:
+                continue
+            if _phrase_matches_text(part_phrase, line_lower):
+                warnings.append(
+                    f"Partial catchphrase warning: Scene {scene.scene_number} ({profile.name}) "
+                    f"echoes '{part_phrase}' ({owner_name})."
                 )
 
-        # Prevent using a character's own catchphrase as a standalone filler scene line
-        own_phrase = profile.catchphrase.strip()
-        if own_phrase and not wrong_owner_ids and _phrase_matches_text(own_phrase, line_lower):
-            stripped_own = re.sub(rf"{re.escape(own_phrase.lower())}", " ", line_lower)
-            extra_words = _WORD_ALPHA_RE.findall(stripped_own)
-            if len(extra_words) <= 1:
-                errors.append(
-                    (
-                        "catchphrase_filler",
-                        f"Scene {scene.scene_number} uses {profile.name}'s catchphrase "
-                        f"('{own_phrase}') as a stand-alone filler line. Weave dialogue into "
-                        "real story action instead of repeating catchphrase filler.",
-                    )
-                )
-
-    # Check hook catchphrase attribution against opening speaker
+    # Check FULL wrong-character catchphrases in opening hook against opening speaker
     if draft.scenes and draft.scenes[0].speaker_id in allowed_ids:
         opener_id = draft.scenes[0].speaker_id
         opener_name = bible.get_character(opener_id).name
         hook_lower = draft.hook.lower()
         hook_wrong_owners: set[str] = set()
-        for owner_id, owner_name, phrase in markers:
+        for owner_id, owner_name, full_phrase in full_catchphrases:
             if owner_id == opener_id or owner_id in hook_wrong_owners:
                 continue
-            if _phrase_matches_text(phrase, hook_lower):
+            if _phrase_matches_text(full_phrase, hook_lower):
                 hook_wrong_owners.add(owner_id)
-                errors.append(
-                    (
-                        "catchphrase_mismatch",
-                        f"Opening hook uses {owner_name}'s catchphrase ('{phrase}') "
-                        f"while opening speaker is {opener_name}.",
+                if _is_multi_word_catchphrase(full_phrase):
+                    errors.append(
+                        (
+                            "catchphrase_mismatch",
+                            f"Opening hook uses {owner_name}'s full catchphrase ('{full_phrase}') "
+                            f"while opening speaker is {opener_name}.",
+                        )
                     )
-                )
+                else:
+                    warnings.append(
+                        f"Catchphrase note: Opening hook ({opener_name}) uses "
+                        f"{owner_name}'s short word ('{full_phrase}')."
+                    )
 
-    # Each character's catchphrase may appear in at most one spoken segment per script
+    # A character may say their own catchphrase once; repeated short words ("Mine!") are warnings
     spoken_segments = [draft.hook.lower(), *[sc.line.lower() for sc in draft.scenes]]
     for _char_id, char_name, phrase in full_catchphrases:
         segment_hits = sum(1 for seg in spoken_segments if _phrase_matches_text(phrase, seg))
         if segment_hits > 1:
-            errors.append(
-                (
-                    "catchphrase_repeat",
-                    f"{char_name}'s catchphrase ('{phrase}') appears in {segment_hits} parts; "
-                    "a catchphrase may appear at most once per script and only where it fits.",
+            if _is_multi_word_catchphrase(phrase):
+                errors.append(
+                    (
+                        "catchphrase_repeat",
+                        f"{char_name}'s catchphrase ('{phrase}') appears in {segment_hits} parts; "
+                        "a character may say their catchphrase at most once per script.",
+                    )
                 )
-            )
+            else:
+                warnings.append(
+                    f"Short catchphrase '{phrase}' ({char_name}) repeated {segment_hits} times."
+                )
 
-    return errors
+    return errors, warnings
 
 
 def validate_script_draft(
@@ -443,15 +460,16 @@ def validate_script_draft(
         config_dir=config.config_dir,
         assets_dir=config.assets_dir,
     )
-    tagged_errors.extend(
-        _check_cast_and_catchphrases(
-            draft,
-            config.character_bible,
-            assets=config.assets,
-            approved_poses_by_char=approved_poses_by_char,
-            approved_backgrounds=approved_backgrounds,
-        )
+    cast_errors, cast_warnings = _check_cast_and_catchphrases(
+        draft,
+        config.character_bible,
+        assets=config.assets,
+        approved_poses_by_char=approved_poses_by_char,
+        approved_backgrounds=approved_backgrounds,
     )
+    tagged_errors.extend(cast_errors)
+    for warning_msg in cast_warnings:
+        logger.warning("%s", warning_msg)
 
     # 5. Copyrighted IP & brands blocklist
     if config.settings.safety.block_copyrighted_terms:
@@ -508,6 +526,7 @@ def validate_script_draft(
         passed=not hard_errors,
         hard_errors=hard_errors,
         review_flags=review_flags,
+        warnings=cast_warnings,
         max_similarity=max_sim,
         similar_script_title=sim_title,
         hook_type_count_in_window=hook_count,
