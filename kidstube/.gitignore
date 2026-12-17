@@ -16,6 +16,11 @@ dist/
 !config/*.json
 !tests/**/*.json
 !assets/manifest.json
+client_secret.json
+*client_secret*.json
+token.json
+*youtube_token*.json
+.kidstube/
 data/
 artifacts/
 logs/

@@ -83,6 +83,12 @@
     .badge.approved { background: #dcfce7; color: #166534; }
     .badge.rejected { background: #fee2e2; color: #991b1b; }
     .badge.flagged { background: #fef3c7; color: #92400e; }
+    .badge.safety-cleared { background: #dcfce7; color: #166534; }
+    .badge.upload-none { background: #eef2f7; color: #475569; }
+    .badge.upload-done { background: #dbeafe; color: #1e40af; }
+    .badge.upload-sched { background: #ede9fe; color: #5b21b6; }
+    .badge.upload-err { background: #fee2e2; color: #991b1b; }
+    .safety-clear-row { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #78350f; margin-top: 4px; }
     .badge.mock-badge { background: #dc2626; color: #ffffff; }
     .badge.provider-badge { background: #e8eef7; color: #334155; }
     .badge.provider-badge.is-mock { background: #fee2e2; color: #991b1b; }
@@ -131,8 +137,17 @@
       document.getElementById('f-' + (status || 'all')).classList.add('active');
       loadQueue();
     }
-    async function decide(videoId, action) {
-      const res = await fetch(`/review/${videoId}/${action}`, { method: 'POST' });
+    async function decide(videoId, action, isFlagged) {
+      let clearFlag = false;
+      if (action === 'approve' && isFlagged) {
+        const box = document.getElementById(`clear-flag-${videoId}`);
+        clearFlag = Boolean(box && box.checked);
+      }
+      const res = await fetch(`/review/${videoId}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notes: '', clear_safety_flag: clearFlag }),
+      });
       if (!res.ok) {
         let msg = `Action '${action}' refused (${res.status})`;
         try {
@@ -177,7 +192,14 @@
               <span class="badge">${item.duration_sec.toFixed(1)}s</span>
               <span class="badge">privacy: ${escapeHtml(item.privacy_status)}</span>
               <span class="badge">kids: ${escapeHtml(item.made_for_kids)}</span>
-              ${item.safety_flagged ? '<span class="badge flagged">flagged</span>' : ''}
+              ${item.upload_status === 'uploaded_private'
+                ? `<span class="badge upload-done">YT: Private (${escapeHtml(item.youtube_video_id || '')})</span>`
+                : item.upload_status === 'scheduled'
+                ? `<span class="badge upload-sched">YT: Scheduled</span>`
+                : item.upload_status === 'error'
+                ? `<span class="badge upload-err">YT: Error</span>`
+                : `<span class="badge upload-none">YT: ${escapeHtml(item.upload_status || 'not_uploaded')}</span>`}
+              ${item.safety_flagged ? (item.safety_cleared ? '<span class="badge safety-cleared">safety cleared</span>' : '<span class="badge flagged">flagged</span>') : ''}
             </div>
             <div class="badges">
               <span class="badge provider-badge ${String(item.providers?.llm || '').includes('mock') ? 'is-mock' : ''}">llm: ${escapeHtml(item.providers?.llm || 'unknown')}</span>
@@ -187,10 +209,12 @@
             </div>
             <div class="title">#${item.video_id} — ${escapeHtml(item.title)}</div>
             <div class="lesson">${escapeHtml(item.lesson_or_fact || item.description)}</div>
-            ${item.safety_flagged && item.safety_reasons && item.safety_reasons.length ? `<div class="safety-note">Review flag: ${escapeHtml(item.safety_reasons.join('; '))}</div>` : ''}
+            ${item.upload_url ? `<div class="lesson"><a href="${escapeHtml(item.upload_url)}" target="_blank" rel="noopener">${escapeHtml(item.upload_url)}</a></div>` : ''}
+            ${item.upload_error ? `<div class="safety-note">Upload error: ${escapeHtml(item.upload_error)}</div>` : ''}
+            ${item.safety_flagged && item.safety_reasons && item.safety_reasons.length ? `<div class="safety-note">Review flag: ${escapeHtml(item.safety_reasons.join('; '))}${!item.safety_cleared ? `<label class="safety-clear-row"><input type="checkbox" id="clear-flag-${item.video_id}"> Verified &amp; clear safety flag</label>` : ''}</div>` : ''}
             <div class="actions">
-              <button class="btn-approve" ${item.is_mock ? 'disabled title="Mock videos cannot be approved or published"' : ''} onclick="decide(${item.video_id}, 'approve')">Approve</button>
-              <button class="btn-reject" onclick="decide(${item.video_id}, 'reject')">Reject</button>
+              <button class="btn-approve" ${item.is_mock ? 'disabled title="Mock videos cannot be approved or published"' : ''} onclick="decide(${item.video_id}, 'approve', ${Boolean(item.safety_flagged && !item.safety_cleared)})">Approve</button>
+              <button class="btn-reject" onclick="decide(${item.video_id}, 'reject', false)">Reject</button>
             </div>
           </div>
         `;

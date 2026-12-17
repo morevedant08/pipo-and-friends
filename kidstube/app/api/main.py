@@ -17,7 +17,12 @@ from app.core.logging import setup_logging
 from app.db.models import Video
 from app.db.session import create_db_engine, create_session_factory, get_session, init_db
 from app.pipeline.runner import run_mock_pipeline
-from app.publish.review_queue import MockVideoError, list_review_items, set_review_decision
+from app.publish.review_queue import (
+    MockVideoError,
+    clear_video_safety_flag,
+    list_review_items,
+    set_review_decision,
+)
 from app.schemas.pipeline import AssetDecisionResult, MockRunSummary, ReviewDecisionResult
 from app.visuals.assets import (
     approve_asset,
@@ -36,9 +41,10 @@ class MockRunRequest(BaseModel):
 
 
 class ReviewActionRequest(BaseModel):
-    """Optional review notes passed when approving or rejecting a video."""
+    """Optional review notes and safety clearance passed when reviewing a video."""
 
     notes: str = ""
+    clear_safety_flag: bool = False
 
 
 def get_config_dep(request: Request) -> ConfigBundle:
@@ -89,7 +95,7 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
             "status": "ok",
             "channel": bundle.settings.channel.name,
             "codename": bundle.settings.channel.codename,
-            "phase": 3,
+            "phase": 4,
             "providers": {
                 "llm": bundle.effective_llm_provider,
                 "tts": bundle.effective_tts_provider,
@@ -185,11 +191,27 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
                 video_id=video_id,
                 decision="approved",
                 notes=payload.notes if payload else "",
+                clear_safety_flag=payload.clear_safety_flag if payload else False,
             )
         except MockVideoError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/review/{video_id}/clear-safety", response_model=ReviewDecisionResult)
+    def clear_safety_endpoint(
+        video_id: int,
+        db: DbDep,
+        payload: ReviewActionRequest | None = None,
+    ) -> ReviewDecisionResult:
+        try:
+            return clear_video_safety_flag(
+                session=db,
+                video_id=video_id,
+                notes=payload.notes if payload else "",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/review/{video_id}/reject", response_model=ReviewDecisionResult)
     def reject_video(

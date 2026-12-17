@@ -40,8 +40,8 @@ source .venv/bin/activate
 # Install kidstube and dev tools (Mac stays light; heavy ML libs are excluded)
 pip install -e ".[dev]"
 
-# Optional on Mac: install Kaggle CLI tooling (`kaggle` + `six`) for push/status/fetch
-# pip install -e ".[tools]"
+# Optional on Mac: install Kaggle CLI tooling (`kaggle` + `six`) and YouTube uploader deps
+# pip install -e ".[tools,youtube]"
 
 # On Kaggle GPU only: install optional [kaggle] extra (torch, transformers, bitsandbytes, diffusers)
 # pip install -c kaggle/constraints.txt -e ".[kaggle]"
@@ -144,23 +144,38 @@ python -m app.cli review
 # Or approve/reject directly from the CLI:
 python -m app.cli review --list
 python -m app.cli review --approve 1
-python -m app.cli review --reject 2 --notes "Adjust pacing"
+# Safety-flagged videos (e.g. fun_fact factual checks) require explicit flag clearance before publish:
+python -m app.cli review --approve 2 --clear-safety-flag
+python -m app.cli review --reject 3 --notes "Adjust pacing"
 
 # Remove mock-generated test videos from the review queue and database (asks for confirmation):
 kidstube purge-mock
 ```
 
-> Videos made with mock providers (`mock_llm`, `mock_tts`, `mock_image`, or mock render) display provider badges and a red **`MOCK - test audio/art`** badge in `/review` and CLI queue listings, and cannot be approved or published. Real renders run mandatory `[silent_voice]` and `[voice_inaudible]` audio guards and save `voice.wav` (24 kHz mono), `bgm.wav`, and `audio_report.json` under `<out>/audio_debug/`.
+> Videos made with mock providers (`mock_llm`, `mock_tts`, `mock_image`, or mock render) display provider badges and a red **`MOCK - test audio/art`** badge in `/review` and CLI queue listings, and cannot be approved or published. `/review` also shows live YouTube upload status badges (`YT: Private`, `YT: Scheduled`, `YT: Error`) and links once uploaded. Real renders run mandatory `[silent_voice]` and `[voice_inaudible]` audio guards and save `voice.wav` (24 kHz mono), `bgm.wav`, and `audio_report.json` under `<out>/audio_debug/`.
 
-### 5. Publish approved videos (`publish`)
+### 5. YouTube Setup & Publish (`youtube`, `publish`)
+
+Follow [docs/YOUTUBE_SETUP.md](docs/YOUTUBE_SETUP.md) to configure Google Cloud Desktop OAuth (`~/.kidstube/youtube/client_secret.json`, outside the repo), enable **Made for Kids**, and set `YOUTUBE_PROVIDER=youtube_api` in `.env` (keep `settings.kaggle.yaml` on `mock`).
 
 ```bash
-# Uploads ONLY approved videos; enforces privacy_status="private" and self_declared_made_for_kids=true
-python -m app.cli publish
-python -m app.cli publish --video-id 1
-```
+# Desktop OAuth login, channel check, and environment diagnostics:
+kidstube youtube auth
+kidstube youtube whoami
+kidstube youtube doctor
 
-*(In Phase 3, `local_hf_4bit`, `kokoro`, and `flux2_klein` are implemented with lazy optional `[kaggle]` imports alongside `SceneComposer` and `/assets` curation; real YouTube OAuth upload arrives in Phase 4.)*
+# Inspect exact videos.insert request body & run every refusal guardrail (uploads nothing):
+kidstube publish --video-id 1 --dry-run
+
+# Upload strictly Private + Made-for-Kids + status.containsSyntheticMedia=true (daily cap=3):
+kidstube publish --video-id 1
+
+# Schedule a private video release in UTC ISO 8601 (`privacyStatus` stays `private`):
+kidstube publish --video-id 2 --schedule 2026-12-20T09:00:00Z
+
+# Check recent uploads' privacy and YouTube processing status:
+kidstube youtube status
+```
 
 ---
 

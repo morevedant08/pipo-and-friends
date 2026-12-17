@@ -16,7 +16,7 @@ providers:
   # llm:   mock | local_hf_4bit | openai | gemini
   # tts:   mock | kokoro | elevenlabs
   # image: mock | flux2_klein
-  # youtube: mock | youtube_oauth
+  # youtube: mock | youtube_api
   llm: "mock"
   tts: "mock"
   image: "mock"
@@ -90,6 +90,18 @@ publish:
   default_privacy_status: "private"
   self_declared_made_for_kids: true
   publish_mode: "review_required"
+  category_id: "27"
+  default_language: "en"
+  daily_upload_cap: 3
+  enable_caption_track_upload: false
+  enable_thumbnail_upload: true
+  contains_synthetic_media: true
+  expected_channel_title: "Pipo & Friends"
+  expected_channel_id: ""
+  client_secrets_path: "~/.kidstube/youtube/client_secret.json"
+  token_path: "~/.kidstube/youtube/token.json"
+  resumable_chunk_size_mb: 4
+  max_upload_retries: 5
 
 storage:
   artifacts_dir: "artifacts"

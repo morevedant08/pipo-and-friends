@@ -97,8 +97,11 @@ def ensure_upload_record(session: Session, video: Video) -> Upload:
             provider_name="mock",
             privacy_status="private",
             self_declared_made_for_kids=True,
+            made_for_kids=True,
+            synthetic_media_flag=True,
             publish_mode="review_required",
             review_status="pending_review",
+            safety_cleared=False,
             metadata_json={},
         )
         session.add(upload)
@@ -106,10 +109,24 @@ def ensure_upload_record(session: Session, video: Video) -> Upload:
     return upload
 
 
+def _derive_upload_status(upload: Upload) -> str:
+    yt_id = upload.youtube_video_id or upload.external_video_id
+    if upload.error and not yt_id and upload.uploaded_at is None:
+        return "error"
+    if yt_id or upload.uploaded_at is not None:
+        if upload.publish_at is not None or upload.scheduled_for is not None:
+            return "scheduled"
+        return "uploaded_private"
+    meta = upload.metadata_json if isinstance(upload.metadata_json, dict) else {}
+    if meta.get("last_upload_status") == "skipped_phase_1":
+        return "mock_skipped"
+    return "not_uploaded"
+
+
 def list_review_items(
     session: Session, status_filter: str | None = None
 ) -> list[dict[str, Any]]:
-    """Return all videos in the review queue with provider badges, mock flags, and metadata."""
+    """Return all videos in the review queue with provider, safety, and upload badges."""
     videos = session.scalars(select(Video).order_by(Video.id.desc())).all()
     items: list[dict[str, Any]] = []
     for video in videos:
@@ -125,7 +142,7 @@ def list_review_items(
                 )
             )
         ).all()
-        safety_flagged = any(row.flagged_for_review for row in safety_rows)
+        safety_flagged = any(row.flagged_for_review or not row.passed for row in safety_rows)
         safety_reasons: list[str] = []
         for row in safety_rows:
             for reason in row.reasons_json or []:
@@ -135,6 +152,8 @@ def list_review_items(
         providers = resolve_video_providers(session, video, upload)
         mock_reasons = mock_provider_reasons(providers)
         is_mock = bool(mock_reasons)
+        yt_id = upload.youtube_video_id or upload.external_video_id
+        pub_at = upload.publish_at or upload.scheduled_for
 
         items.append(
             {
@@ -148,8 +167,19 @@ def list_review_items(
                 "thumbnail_path": video.thumbnail_path,
                 "review_status": upload.review_status,
                 "privacy_status": upload.privacy_status,
-                "made_for_kids": upload.self_declared_made_for_kids,
-                "external_video_id": upload.external_video_id,
+                "made_for_kids": bool(upload.made_for_kids and upload.self_declared_made_for_kids),
+                "synthetic_media_flag": bool(upload.synthetic_media_flag),
+                "external_video_id": yt_id,
+                "youtube_video_id": yt_id,
+                "upload_url": (
+                    upload.url
+                    or (f"https://www.youtube.com/watch?v={yt_id}" if yt_id else None)
+                ),
+                "upload_status": _derive_upload_status(upload),
+                "publish_at": pub_at.isoformat() if pub_at is not None else None,
+                "uploaded_at": upload.uploaded_at.isoformat() if upload.uploaded_at else None,
+                "upload_error": upload.error,
+                "safety_cleared": bool(upload.safety_cleared),
                 "providers": providers,
                 "is_mock": is_mock,
                 "mock_reasons": mock_reasons,
@@ -171,6 +201,8 @@ def set_review_decision(
     video_id: int,
     decision: Literal["approved", "rejected"],
     notes: str = "",
+    *,
+    clear_safety_flag: bool = False,
 ) -> ReviewDecisionResult:
     """Mark a video as approved or rejected; refuses approval on mock-made videos."""
     video = session.get(Video, video_id)
@@ -188,9 +220,16 @@ def set_review_decision(
             )
 
     upload.review_status = decision
+    if clear_safety_flag and decision == "approved":
+        upload.safety_cleared = True
+    elif decision == "rejected":
+        upload.safety_cleared = False
+
     meta = dict(upload.metadata_json or {})
     if notes:
         meta["review_notes"] = notes
+    if clear_safety_flag and decision == "approved":
+        meta["safety_cleared"] = True
     upload.metadata_json = meta
     session.commit()
 
@@ -199,6 +238,51 @@ def set_review_decision(
         run_id=video.run_id,
         title=video.title,
         review_status=decision,
+        safety_cleared=bool(upload.safety_cleared),
+        notes=notes,
+    )
+
+
+def clear_video_safety_flag(
+    session: Session,
+    video_id: int,
+    *,
+    notes: str = "",
+) -> ReviewDecisionResult:
+    """Explicitly mark a video's review-queue safety flag as cleared by human review."""
+    video = session.get(Video, video_id)
+    if video is None:
+        raise ValueError(f"Video id {video_id} not found.")
+    safety_rows = session.scalars(
+        select(SafetyResult).where(
+            or_(
+                SafetyResult.video_id == video.id,
+                SafetyResult.script_id == video.script_id,
+            )
+        )
+    ).all()
+    failed = [row for row in safety_rows if not row.passed]
+    if failed:
+        raise ValueError(
+            f"Cannot clear safety flag for video id {video_id}: hard safety check failed "
+            f"({'; '.join(r for row in failed for r in (row.reasons_json or []))})."
+        )
+
+    upload = ensure_upload_record(session, video)
+    upload.safety_cleared = True
+    meta = dict(upload.metadata_json or {})
+    meta["safety_cleared"] = True
+    if notes:
+        meta["safety_clear_notes"] = notes
+    upload.metadata_json = meta
+    session.commit()
+
+    return ReviewDecisionResult(
+        video_id=video.id,
+        run_id=video.run_id,
+        title=video.title,
+        review_status=upload.review_status,  # type: ignore[arg-type]
+        safety_cleared=True,
         notes=notes,
     )
 
@@ -249,27 +333,17 @@ def purge_mock_videos(
     session.execute(delete(ContentAttribute).where(ContentAttribute.video_id.in_(video_ids)))
     session.execute(delete(SafetyResult).where(SafetyResult.video_id.in_(video_ids)))
     session.execute(delete(Video).where(Video.id.in_(video_ids)))
-    session.flush()
 
-    orphan_script_ids = [
-        sid
-        for sid in candidate_script_ids
-        if session.scalar(select(Video.id).where(Video.script_id == sid)) is None
-    ]
-    if orphan_script_ids:
-        session.execute(
-            delete(SafetyResult).where(SafetyResult.script_id.in_(orphan_script_ids))
-        )
-        session.execute(delete(Script).where(Script.id.in_(orphan_script_ids)))
-        session.flush()
+    for sid in candidate_script_ids:
+        remaining_vids = session.scalar(select(Video.id).where(Video.script_id == sid))
+        if remaining_vids is None:
+            session.execute(delete(SafetyResult).where(SafetyResult.script_id == sid))
+            session.execute(delete(Script).where(Script.id == sid))
 
-    orphan_topic_ids = [
-        tid
-        for tid in candidate_topic_ids
-        if session.scalar(select(Script.id).where(Script.topic_id == tid)) is None
-    ]
-    if orphan_topic_ids:
-        session.execute(delete(Topic).where(Topic.id.in_(orphan_topic_ids)))
+    for tid in candidate_topic_ids:
+        remaining_scripts = session.scalar(select(Script.id).where(Script.topic_id == tid))
+        if remaining_scripts is None:
+            session.execute(delete(Topic).where(Topic.id == tid))
 
     session.commit()
     return MockPurgeSummary(

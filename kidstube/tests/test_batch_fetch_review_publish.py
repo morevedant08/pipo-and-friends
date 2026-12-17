@@ -22,6 +22,7 @@ from app.providers.flux_image import Flux2KleinImageProvider
 from app.providers.kokoro_tts import KokoroTTSProvider
 from app.providers.local_hf_llm import LocalHF4BitLLMProvider
 from app.providers.mock_youtube import MockYouTubeProvider
+from app.providers.youtube_api import YouTubeAPIProvider
 from app.publish.kaggle_fetch import fetch_kaggle_batch
 from app.publish.publisher import publish_approved_videos
 from app.publish.review_queue import list_review_items, set_review_decision
@@ -86,10 +87,16 @@ def test_settings_kaggle_yaml_selects_real_providers() -> None:
 
     yt_real_cfg = load_config(
         root_dir=PACKAGE_ROOT,
-        env_settings=EnvSettings(_env_file=None, youtube_provider="youtube_oauth"),  # type: ignore[call-arg]
+        env_settings=EnvSettings(_env_file=None, youtube_provider="youtube_api"),  # type: ignore[call-arg]
+    )
+    assert isinstance(build_providers(yt_real_cfg).youtube, YouTubeAPIProvider)
+
+    yt_unknown_cfg = load_config(
+        root_dir=PACKAGE_ROOT,
+        env_settings=EnvSettings(_env_file=None, youtube_provider="unknown_youtube"),  # type: ignore[call-arg]
     )
     with pytest.raises(NotImplementedError):
-        build_providers(yt_real_cfg)
+        build_providers(yt_unknown_cfg)
 
 
 @pytest.mark.slow

@@ -238,6 +238,18 @@ class PublishSettings(BaseModel):
     default_privacy_status: str = "private"
     self_declared_made_for_kids: bool = True
     publish_mode: str = "review_required"
+    category_id: str = "27"
+    default_language: str = "en"
+    daily_upload_cap: int = Field(default=3, ge=1, le=100)
+    enable_caption_track_upload: bool = False
+    enable_thumbnail_upload: bool = True
+    contains_synthetic_media: bool = True
+    expected_channel_title: str = "Pipo & Friends"
+    expected_channel_id: str = ""
+    client_secrets_path: str = "~/.kidstube/youtube/client_secret.json"
+    token_path: str = "~/.kidstube/youtube/token.json"
+    resumable_chunk_size_mb: int = Field(default=4, ge=1, le=64)
+    max_upload_retries: int = Field(default=5, ge=1, le=10)
 
     @field_validator("default_privacy_status")
     @classmethod

@@ -9,25 +9,33 @@ from pathlib import Path
 
 import uvicorn
 
-from app.core.config import load_config
+from app.core.config import ConfigBundle, load_config
 from app.core.logging import setup_logging
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.pipeline.batch import run_batch_pipeline
 from app.pipeline.runner import run_mock_pipeline
 from app.providers.kokoro_tts import KokoroTTSProvider, run_kokoro_character_voice_check
+from app.providers.youtube_api import YouTubeAPIProvider, YouTubeUploadError
 from app.publish.kaggle_fetch import (
     fetch_kaggle_batch,
     get_kaggle_kernel_status,
     push_kaggle_notebook,
 )
-from app.publish.publisher import publish_approved_videos
+from app.publish.publisher import PublishRefusedError, publish_approved_videos
 from app.publish.review_queue import (
+    clear_video_safety_flag,
     find_mock_videos,
     list_review_items,
     purge_mock_videos,
     set_review_decision,
 )
 from app.publish.verify import format_verify_batch_table, verify_batch_directory
+from app.publish.youtube_auth import (
+    YouTubeAuthError,
+    get_authenticated_channel,
+    run_oauth_local_flow,
+    run_youtube_doctor,
+)
 from app.scripts.eval import format_eval_report, run_script_evaluation
 from app.scripts.generator import format_script_replay_report, replay_raw_script
 from app.visuals.assets import (
@@ -114,6 +122,17 @@ def _build_parser() -> argparse.ArgumentParser:
     review_cmd.add_argument("--status", default=None, help="Filter --list by review status")
     review_cmd.add_argument("--approve", type=int, default=None, help="Approve video ID")
     review_cmd.add_argument("--reject", type=int, default=None, help="Reject video ID")
+    review_cmd.add_argument(
+        "--clear-safety-flag",
+        action="store_true",
+        help="Explicitly clear a review safety/factual flag when approving with --approve",
+    )
+    review_cmd.add_argument(
+        "--clear-safety",
+        type=int,
+        default=None,
+        help="Clear safety/factual review flag on video ID without changing review decision",
+    )
     review_cmd.add_argument("--notes", default="", help="Optional review decision notes")
 
     publish_cmd = sub.add_parser(
@@ -125,6 +144,16 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Publish a specific approved video ID (otherwise publishes all approved videos)",
+    )
+    publish_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run all refusal checks and print exact videos.insert request body without uploading",
+    )
+    publish_cmd.add_argument(
+        "--schedule",
+        default=None,
+        help="Schedule private video release in UTC ISO 8601 (e.g. 2026-12-20T09:00:00Z)",
     )
 
     purge_mock_cmd = sub.add_parser(
@@ -309,7 +338,161 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit full structured JSON verification report",
     )
+
+    youtube_cmd = sub.add_parser(
+        "youtube",
+        help="Authenticate, inspect channel identity, diagnose setup, and check YouTube uploads",
+    )
+    yt_sub = youtube_cmd.add_subparsers(dest="youtube_action", required=True)
+
+    yt_auth = yt_sub.add_parser(
+        "auth",
+        help="Run Desktop OAuth browser login and store token outside repo (~/.kidstube/youtube/)",
+    )
+    yt_auth.add_argument("--port", type=int, default=0, help="Local redirect port (0 = auto)")
+    yt_auth.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Print auth URL instead of opening browser automatically",
+    )
+
+    yt_whoami = yt_sub.add_parser(
+        "whoami",
+        help="Show authenticated YouTube channel title/ID and verify it matches settings",
+    )
+    yt_whoami.add_argument("--json", dest="as_json", action="store_true")
+
+    yt_doctor = yt_sub.add_parser(
+        "doctor",
+        help="Verify OAuth file permissions, refresh token, API reachability, defaults, and quota",
+    )
+    yt_doctor.add_argument("--json", dest="as_json", action="store_true")
+
+    yt_status = yt_sub.add_parser(
+        "status",
+        help="Show recent DB uploads and their live privacy/processing status from YouTube API",
+    )
+    yt_status.add_argument("--limit", type=int, default=10, help="Max recent uploads to query")
+    yt_status.add_argument("--json", dest="as_json", action="store_true")
     return parser
+
+
+def _run_youtube_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
+    from sqlalchemy import desc, or_, select
+
+    from app.db.models import Upload, Video
+
+    action = args.youtube_action
+    try:
+        if action == "auth":
+            token_path = run_oauth_local_flow(
+                config,
+                port=int(args.port),
+                open_browser=not bool(args.no_browser),
+            )
+            print(f"YouTube OAuth succeeded. Token saved securely (0600) at: {token_path}")
+            return 0
+
+        if action == "whoami":
+            info = get_authenticated_channel(config)
+            if args.as_json:
+                print(json.dumps(info, indent=2))
+            else:
+                match_note = (
+                    "MATCHES expected channel"
+                    if info["matches_expected_channel"]
+                    else f"MISMATCH (expected '{info['expected_channel_title']}')"
+                )
+                print(
+                    f"Channel: {info['channel_title']} ({info['channel_id']}) | "
+                    f"madeForKids={info['made_for_kids']} | {match_note}"
+                )
+            return 0 if info["matches_expected_channel"] else 1
+
+        if action == "doctor":
+            engine = create_db_engine(config.env.database_url)
+            init_db(engine)
+            SessionLocal = create_session_factory(engine)
+            with SessionLocal() as session:
+                report = run_youtube_doctor(config, session=session)
+            if args.as_json:
+                print(json.dumps(report, indent=2))
+            else:
+                status_word = "PASS" if report["healthy"] else "FAIL"
+                print(f"=== kidstube youtube doctor ({status_word}) ===")
+                print(f"Provider: {report['provider']} | Scopes: {', '.join(report['scopes'])}")
+                for chk in report["checks"]:
+                    tag = "PASS" if chk["ok"] else "FAIL"
+                    print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+            return 0 if report["healthy"] else 1
+
+        if action == "status":
+            engine = create_db_engine(config.env.database_url)
+            init_db(engine)
+            SessionLocal = create_session_factory(engine)
+            with SessionLocal() as session:
+                stmt = (
+                    select(Upload, Video)
+                    .join(Video, Upload.video_id == Video.id)
+                    .where(
+                        or_(
+                            Upload.youtube_video_id.is_not(None),
+                            Upload.external_video_id.is_not(None),
+                            Upload.error.is_not(None),
+                        )
+                    )
+                    .order_by(desc(Upload.id))
+                    .limit(max(1, int(args.limit)))
+                )
+                pairs = session.execute(stmt).all()
+            yt_ids = [
+                str(up.youtube_video_id or up.external_video_id)
+                for up, _vid in pairs
+                if (up.youtube_video_id or up.external_video_id)
+            ]
+            api_by_id: dict[str, dict[str, object]] = {}
+            if yt_ids:
+                provider = YouTubeAPIProvider(config=config)
+                for item in provider.fetch_recent_statuses(yt_ids):
+                    api_by_id[str(item["youtube_video_id"])] = item
+
+            rows = []
+            for up, vid in pairs:
+                yt_id = up.youtube_video_id or up.external_video_id
+                api_row = api_by_id.get(yt_id, {}) if yt_id else {}
+                rows.append(
+                    {
+                        "video_id": vid.id,
+                        "title": vid.title,
+                        "youtube_video_id": yt_id,
+                        "url": up.url or api_row.get("url"),
+                        "privacy_status": api_row.get("privacy_status", up.privacy_status),
+                        "publish_at": api_row.get(
+                            "publish_at",
+                            up.publish_at.isoformat() if up.publish_at else None,
+                        ),
+                        "upload_status": api_row.get("upload_status"),
+                        "processing_status": api_row.get("processing_status"),
+                        "made_for_kids": api_row.get("made_for_kids", up.made_for_kids),
+                        "error": up.error or api_row.get("failure_reason"),
+                    }
+                )
+            if args.as_json:
+                print(json.dumps(rows, indent=2))
+            else:
+                if not rows:
+                    print("No YouTube uploads recorded yet.")
+                for row in rows:
+                    print(
+                        f"#{row['video_id']} '{row['title']}' -> id={row['youtube_video_id']} "
+                        f"privacy={row['privacy_status']} proc={row['processing_status']} "
+                        f"publishAt={row['publish_at']} err={row['error']}"
+                    )
+            return 0
+    except (YouTubeAuthError, YouTubeUploadError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -372,7 +555,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "review":
-        if args.list or args.approve is not None or args.reject is not None:
+        if (
+            args.list
+            or args.approve is not None
+            or args.reject is not None
+            or args.clear_safety is not None
+        ):
             engine = create_db_engine(config.env.database_url)
             init_db(engine)
             SessionLocal = create_session_factory(engine)
@@ -383,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
                         video_id=args.approve,
                         decision="approved",
                         notes=args.notes,
+                        clear_safety_flag=bool(args.clear_safety_flag),
                     )
                     print(json.dumps(res.model_dump(), indent=2))
                     return 0
@@ -391,6 +580,14 @@ def main(argv: list[str] | None = None) -> int:
                         session=session,
                         video_id=args.reject,
                         decision="rejected",
+                        notes=args.notes,
+                    )
+                    print(json.dumps(res.model_dump(), indent=2))
+                    return 0
+                if args.clear_safety is not None:
+                    res = clear_video_safety_flag(
+                        session=session,
+                        video_id=args.clear_safety,
                         notes=args.notes,
                     )
                     print(json.dumps(res.model_dump(), indent=2))
@@ -407,12 +604,18 @@ def main(argv: list[str] | None = None) -> int:
         engine = create_db_engine(config.env.database_url)
         init_db(engine)
         SessionLocal = create_session_factory(engine)
-        with SessionLocal() as session:
-            pub_summary = publish_approved_videos(
-                config=config,
-                session=session,
-                video_id=args.video_id,
-            )
+        try:
+            with SessionLocal() as session:
+                pub_summary = publish_approved_videos(
+                    config=config,
+                    session=session,
+                    video_id=args.video_id,
+                    dry_run=bool(args.dry_run),
+                    schedule_at=args.schedule,
+                )
+        except (PublishRefusedError, YouTubeAuthError, YouTubeUploadError, ValueError) as exc:
+            print(f"Publish error: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps(pub_summary.model_dump(), indent=2))
         return 0
 
@@ -579,6 +782,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_verify_batch_table(verify_report))
         return 0 if verify_report.all_passed else 1
+
+    if args.command == "youtube":
+        return _run_youtube_cli(args, config)
 
     parser.print_help()
     return 1

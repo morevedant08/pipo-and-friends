@@ -33,6 +33,11 @@ tools = [
     "kaggle>=2.2.0",
     "six>=1.16.0",
 ]
+youtube = [
+    "google-api-python-client>=2.150.0",
+    "google-auth-oauthlib>=1.2.1",
+    "google-auth-httplib2>=0.2.0",
+]
 kaggle = [
     "torch>=2.4.0",
     "transformers>=4.46.0",

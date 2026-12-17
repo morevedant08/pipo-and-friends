@@ -186,9 +186,25 @@ class UploadRequest(BaseModel):
     description: str
     tags: list[str] = Field(default_factory=list)
     language: str = "en"
+    category_id: str = "27"
     privacy_status: Literal["private", "unlisted", "public"] = "private"
     self_declared_made_for_kids: bool = True
+    contains_synthetic_media: bool = True
     scheduled_publish_at: datetime | None = None
+    enable_thumbnail_upload: bool = True
+    enable_caption_track_upload: bool = False
+    caption_srt_path: str | None = None
+    request_hash: str = ""
+    api_body: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("privacy_status")
+    @classmethod
+    def require_private_privacy(cls, value: str) -> str:
+        if value != "private":
+            raise ValueError(
+                "Uploads are strictly 'private' by default (including scheduled publishAt)."
+            )
+        return value
 
     @field_validator("self_declared_made_for_kids")
     @classmethod
@@ -202,12 +218,26 @@ class UploadResult(BaseModel):
     """Response from YouTubeProvider upload."""
 
     external_video_id: str | None = None
-    status: Literal["skipped_phase_1", "pending_review", "uploaded_private", "scheduled"] = (
-        "skipped_phase_1"
-    )
+    youtube_video_id: str | None = None
+    url: str | None = None
+    status: Literal[
+        "skipped_phase_1",
+        "pending_review",
+        "uploaded_private",
+        "scheduled",
+        "dry_run",
+        "failed",
+    ] = "skipped_phase_1"
     privacy_status: Literal["private", "unlisted", "public"] = "private"
+    publish_at: datetime | None = None
     self_declared_made_for_kids: bool = True
+    synthetic_media_flag: bool = True
+    request_hash: str = ""
     provider_name: str
+    thumbnail_uploaded: bool = False
+    caption_uploaded: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
 
 
 class MockRunSummary(BaseModel):
@@ -399,6 +429,7 @@ class ReviewDecisionResult(BaseModel):
     run_id: str
     title: str
     review_status: Literal["pending_review", "approved", "rejected"]
+    safety_cleared: bool = False
     notes: str = ""
 
 
@@ -407,6 +438,7 @@ class PublishBatchSummary(BaseModel):
 
     attempted_count: int
     published_count: int
+    dry_run: bool = False
     results: list[dict[str, Any]] = Field(default_factory=list)
 
 

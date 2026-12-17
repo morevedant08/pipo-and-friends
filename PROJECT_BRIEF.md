@@ -27,7 +27,7 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
   - The **Mac** stays lightly loaded and only runs development with mock providers, the local review queue (`review`), Kaggle orchestration (`kaggle push`, `kaggle status`, `fetch` via optional `[tools]` extra + native `~/.kaggle/access_token` auth), and YouTube uploads (`publish`).
   - Heavy AI and media work (**LLM, TTS, visual asset generation, and FFmpeg rendering**) runs in a **Kaggle GPU notebook** (`kidstube/kaggle/`, supporting optional `GITHUB_TOKEN` Kaggle Secret for private repos and `HF_TOKEN`).
 - **Mockable provider architecture:** Every provider (`llm`, `tts`, `image`, `youtube`) stays mockable; real providers are selected via `config/settings.yaml` (or preset files such as `config/settings.kaggle.yaml`).
-  > **Implementation status note:** Real providers **`local_hf_4bit`** (Phase 2), **`kokoro`** (Phase 3), and **`flux2_klein`** (Phase 3) are **implemented** (optional `[kaggle]` extra, lazily imported). Real YouTube OAuth upload (`youtube_oauth`) is **NOT implemented yet** (Phase 4).
+  > **Implementation status note:** Real providers **`local_hf_4bit`** (Phase 2), **`kokoro`** (Phase 3), **`flux2_klein`** (Phase 3), and **`youtube_api`** (Phase 4) are **implemented** (heavy ML libs in `[kaggle]`, Google OAuth client in `[youtube]`, both lazily imported). `mock` remains the default in `config/settings.yaml` and `config/settings.kaggle.yaml`.
 - **Explicit two-stage asset & batch workflow:**
   1. **Kaggle (`MODE=assets`)**: Run `build-assets` on GPU to generate pending character cutouts + backgrounds into `/kaggle/working/kidstube_assets/`.
   2. **Mac (`fetch` + `/assets` + `git push`)**: Download outputs with `kidstube fetch`, approve/reject/regenerate at `/assets`, and commit approved `assets/` (`assets/raw/`, `assets/pending/`, and `assets/rejected/` stay gitignored).
@@ -46,8 +46,8 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
 | **Compute Split** | Resumable `batch` CLI, `fetch`, `review` queue (UI + CLI), `publish` guardrails, and Kaggle GPU notebook/script (`kidstube/kaggle/`) | **Done** |
 | **Phase 2** | Real LLM provider (`local_hf_4bit`), externalized prompt templates, validation + 3-attempt retries, variety guard, and rule + LLM/frame safety checks | **Done** |
 | **Phase 3** | Kokoro TTS (`kokoro`), FLUX.2 Klein assets (`flux2_klein`), border colour-key + `rembg` (`u2net`) cutout, curated `/assets` UI, `SceneComposer`, and Kaggle `MODE=assets`/`MODE=batch` split | **Done** |
-| **Phase 4** | Real YouTube OAuth upload (`youtube_oauth`) | **Next** |
-| **Phase 5** | Trend engine | **Planned** |
+| **Phase 4** | YouTube Data API v3 upload (`youtube_api`), Desktop OAuth outside repo, `videos.insert` guardrails (`private`, `selfDeclaredMadeForKids`, `containsSyntheticMedia`), `--dry-run`/`--schedule`, upload tracking, and setup guide | **Done** |
+| **Phase 5** | Trend engine | **Next** |
 | **Phase 6** | Analytics ingestion + bandit optimizer | **Planned** |
 | **Phase 7** | Multilingual support, batch scaling, and dashboard | **Planned** |
 

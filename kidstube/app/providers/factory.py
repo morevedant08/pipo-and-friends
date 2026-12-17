@@ -13,6 +13,7 @@ from app.providers.mock_image import MockImageProvider
 from app.providers.mock_llm import MockLLMProvider
 from app.providers.mock_tts import MockTTSProvider
 from app.providers.mock_youtube import MockYouTubeProvider
+from app.providers.youtube_api import YouTubeAPIProvider
 
 
 @dataclass(frozen=True)
@@ -68,15 +69,18 @@ def build_providers(config: ConfigBundle) -> ProviderRegistry:
             f"Image provider '{image_name}' is not supported. Use 'mock' or 'flux2_klein'."
         )
 
-    if yt_name != "mock":
+    if yt_name == "mock":
+        youtube_provider: YouTubeProvider = MockYouTubeProvider()
+    elif yt_name in {"youtube_api", "youtube_oauth"}:
+        youtube_provider = YouTubeAPIProvider(config=config)
+    else:
         raise NotImplementedError(
-            f"YouTube provider '{yt_name}' is not active in Phase 3 (scheduled for Phase 4). "
-            "Set providers.youtube: mock in settings.yaml or YOUTUBE_PROVIDER=mock."
+            f"YouTube provider '{yt_name}' is not supported. Use 'mock' or 'youtube_api'."
         )
 
     return ProviderRegistry(
         llm=llm_provider,
         tts=tts_provider,
         image=image_provider,
-        youtube=MockYouTubeProvider(),
+        youtube=youtube_provider,
     )
