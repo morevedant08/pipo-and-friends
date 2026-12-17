@@ -283,12 +283,21 @@ def import_batch_directory(
 
     imported_ids: list[int] = []
     skipped_existing = 0
+    audio_debug_dirs = {
+        p.parent
+        for p in resolved_dir.rglob("*")
+        if p.is_file()
+        and p.name in {"audio_report.json", "voice.wav", "bgm.wav"}
+        and "audio_debug" in p.relative_to(resolved_dir).parts
+        and not _is_ignored_fetch_path(p, resolved_dir)
+    }
 
     meta_files = sorted(
         p
         for p in resolved_dir.rglob("*.json")
         if not _is_ignored_fetch_path(p, resolved_dir)
-        and p.name not in {"checkpoint.json", MANIFEST_FILENAME}
+        and "audio_debug" not in p.relative_to(resolved_dir).parts
+        and p.name not in {"checkpoint.json", MANIFEST_FILENAME, "audio_report.json"}
         and not p.name.endswith(".tmp")
     )
     for meta_path in meta_files:
@@ -303,6 +312,16 @@ def import_batch_directory(
         if not mp4_path.exists():
             logger.warning("Metadata %s missing video file %s — skipping", meta_path, mp4_path)
             continue
+
+        resolved_providers = {
+            "llm": meta.providers.get("llm", "unknown"),
+            "tts": meta.providers.get("tts", "unknown"),
+            "image": meta.providers.get("image", "unknown"),
+            "render": meta.providers.get("render", "ffmpeg"),
+            "youtube": meta.providers.get("youtube", "mock"),
+        }
+        candidate_debug_dir = meta_path.parent / "audio_debug" / mp4_path.stem
+        audio_debug_str = str(candidate_debug_dir) if candidate_debug_dir.is_dir() else ""
 
         thumb_path = meta_path.parent / meta.thumbnail_filename
         existing_video = session.scalar(select(Video).where(Video.run_id == meta.run_id))
@@ -320,7 +339,12 @@ def import_batch_directory(
                         self_declared_made_for_kids=True,
                         publish_mode="review_required",
                         review_status="pending_review",
-                        metadata_json={"source": "batch_import", "meta_path": str(meta_path)},
+                        metadata_json={
+                            "source": "batch_import",
+                            "meta_path": str(meta_path),
+                            "providers": resolved_providers,
+                            "audio_debug_dir": audio_debug_str,
+                        },
                     )
                 )
                 session.commit()
@@ -408,7 +432,12 @@ def import_batch_directory(
                 music_style="playful_marimba",
                 characters_json=meta.characters_used,
                 posting_hour_utc=None,
-                extra_tags_json={"hashtags": meta.hashtags, "source": "kaggle_fetch"},
+                extra_tags_json={
+                    "hashtags": meta.hashtags,
+                    "source": "kaggle_fetch",
+                    "providers": resolved_providers,
+                    "audio_debug_dir": audio_debug_str,
+                },
             )
         )
         session.add(
@@ -419,7 +448,12 @@ def import_batch_directory(
                 self_declared_made_for_kids=True,
                 publish_mode="review_required",
                 review_status="pending_review",
-                metadata_json={"source": "kaggle_fetch", "meta_path": str(meta_path)},
+                metadata_json={
+                    "source": "kaggle_fetch",
+                    "meta_path": str(meta_path),
+                    "providers": resolved_providers,
+                    "audio_debug_dir": audio_debug_str,
+                },
             )
         )
         session.commit()
@@ -433,6 +467,7 @@ def import_batch_directory(
         imported_video_ids=imported_ids,
         imported_assets_count=imported_assets,
         skipped_existing_assets_count=skipped_assets,
+        audio_debug_count=len(audio_debug_dirs),
     )
 
 

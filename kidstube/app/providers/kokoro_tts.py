@@ -1,7 +1,8 @@
-"""Kokoro-82M TTS provider with per-line synthesis and token/proportional word timings."""
+"""Kokoro-82M TTS provider with per-line synthesis, local/HF loading, and audio guards."""
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -13,10 +14,16 @@ from typing import Any
 
 from app.core.logging import get_logger
 from app.providers.base import TTSProvider
+from app.render.audio_metrics import (
+    AudioStats,
+    AudioValidationError,
+    compute_pcm16_stats,
+)
 from app.schemas.config import CharacterBible, CharacterProfile, LanguagesCatalog
 from app.schemas.pipeline import (
     SceneAudioTiming,
     ScriptDraft,
+    VoiceLineMetric,
     VoiceSynthesisResult,
     WordTiming,
 )
@@ -24,42 +31,77 @@ from app.schemas.pipeline import (
 logger = get_logger(__name__)
 
 DEFAULT_KOKORO_SAMPLE_RATE = 24000
+MIN_VOICE_PEAK = 0.02
+MIN_VOICE_RMS = 0.003
+MIN_SEC_PER_WORD = 0.09
 _DEFAULT_LANG_CODES = {"en": "a", "hi": "h", "es": "e", "pt": "p"}
+_EXPECTED_LOCAL_WEIGHTS = ("kokoro-v1_0.pth", "kokoro-v1_1-zh.pth")
+
+
+def _flatten_values(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        if raw and isinstance(raw[0], (list, tuple)):
+            flat: list[Any] = []
+            for sub in raw:
+                flat.extend(_flatten_values(sub))
+            return flat
+        return raw
+    if isinstance(raw, tuple):
+        return _flatten_values(list(raw))
+    return list(raw)
+
+
+def _float_to_pcm16_list(values: list[Any]) -> list[int]:
+    pcm: list[int] = []
+    clipped_count = 0
+    for sample in values:
+        fval = float(sample)
+        if not math.isfinite(fval):
+            fval = 0.0
+        elif fval > 1.0 or fval < -1.0:
+            clipped_count += 1
+            fval = max(-1.0, min(1.0, fval))
+        pcm.append(int(max(-32767, min(32767, round(fval * 32767.0)))))
+    if clipped_count > 0:
+        logger.warning(
+            "Clipped %d normalized float audio sample(s) exceeding [-1.0, 1.0].",
+            clipped_count,
+        )
+    return pcm
 
 
 def _to_pcm16_samples(raw_audio: Any) -> list[int]:
-    """Convert numpy/tensor/sequence float audio in [-1, 1] or int16 into int16 PCM list."""
+    """Convert GPU/CPU tensor, numpy array, or Python sequence to int16 PCM samples cleanly."""
     if raw_audio is None:
         return []
     if hasattr(raw_audio, "detach"):
         raw_audio = raw_audio.detach()
     if hasattr(raw_audio, "cpu"):
         raw_audio = raw_audio.cpu()
+
+    dtype_attr = getattr(raw_audio, "dtype", None)
+    dtype_str = str(dtype_attr).lower() if dtype_attr is not None else ""
+    is_int_dtype = bool(dtype_attr is not None and "int" in dtype_str and "float" not in dtype_str)
+    is_float_dtype = bool(dtype_attr is not None and "float" in dtype_str)
+
+    if is_float_dtype and hasattr(raw_audio, "float"):
+        raw_audio = raw_audio.float()
+
     if hasattr(raw_audio, "tolist"):
-        values = raw_audio.tolist()
+        values = _flatten_values(raw_audio.tolist())
     else:
-        values = list(raw_audio)
+        values = _flatten_values(list(raw_audio))
 
     if not values:
         return []
-    # Handle 2D shape like (1, N)
-    if isinstance(values[0], (list, tuple)):
-        flat: list[Any] = []
-        for sub in values:
-            flat.extend(sub)
-        values = flat
 
-    pcm: list[int] = []
-    for sample in values:
-        if isinstance(sample, int) and not isinstance(sample, bool):
-            pcm.append(max(-32767, min(32767, sample)))
-        else:
-            fval = float(sample)
-            if abs(fval) > 1.5:
-                pcm.append(int(max(-32767, min(32767, round(fval)))))
-            else:
-                pcm.append(int(max(-32767, min(32767, round(fval * 32767.0)))))
-    return pcm
+    if is_int_dtype or (
+        not is_float_dtype
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+    ):
+        return [int(max(-32767, min(32767, int(v)))) for v in values]
+
+    return _float_to_pcm16_list(values)
 
 
 def _write_pcm16_wav(path: Path, samples: list[int], sample_rate: int) -> None:
@@ -180,6 +222,78 @@ def _align_kokoro_tokens_to_words(
     return None
 
 
+def validate_kokoro_local_dir(local_dir: Path) -> tuple[Path, Path]:
+    """Verify local `tts_kokoro` folder has config.json, weights (.pth), and voices/*.pt."""
+    if not local_dir.is_dir():
+        raise RuntimeError(
+            f"Kokoro local directory '{local_dir}' is missing or not a directory."
+        )
+    config_path = local_dir / "config.json"
+    if not config_path.is_file():
+        raise RuntimeError(
+            f"Kokoro local directory '{local_dir}' is missing 'config.json'. "
+            "Re-download 'hexgrad/Kokoro-82M' or remove the incomplete folder."
+        )
+
+    weights_path: Path | None = None
+    for candidate_name in _EXPECTED_LOCAL_WEIGHTS:
+        cand = local_dir / candidate_name
+        if cand.is_file():
+            weights_path = cand
+            break
+    if weights_path is None:
+        pth_files = sorted(p for p in local_dir.glob("*.pth") if p.is_file())
+        if pth_files:
+            weights_path = pth_files[0]
+    if weights_path is None:
+        raise RuntimeError(
+            f"Kokoro local directory '{local_dir}' is missing model weights "
+            "('kokoro-v1_0.pth' or '*.pth')."
+        )
+
+    voices_dir = local_dir / "voices"
+    if not voices_dir.is_dir() or not any(voices_dir.glob("*.pt")):
+        raise RuntimeError(
+            f"Kokoro local directory '{local_dir}' is missing voice embeddings in '{voices_dir}' "
+            "(expected 'voices/*.pt')."
+        )
+    return config_path, weights_path
+
+
+def _check_line_voice_guard(
+    stats: AudioStats,
+    *,
+    word_count: int,
+    scene_number: int,
+    speaker_id: str,
+) -> None:
+    if stats.num_samples == 0 or stats.duration_sec <= 0.0:
+        raise AudioValidationError(
+            "silent_voice",
+            f"Scene {scene_number} ({speaker_id}) produced 0 audio samples.",
+        )
+    if stats.peak < MIN_VOICE_PEAK:
+        raise AudioValidationError(
+            "silent_voice",
+            f"Scene {scene_number} ({speaker_id}) peak={stats.peak:.4f} < {MIN_VOICE_PEAK:.2f} "
+            "(speech is silent).",
+        )
+    if stats.rms < MIN_VOICE_RMS:
+        raise AudioValidationError(
+            "silent_voice",
+            f"Scene {scene_number} ({speaker_id}) rms={stats.rms:.5f} < {MIN_VOICE_RMS:.3f} "
+            "(speech energy is near-zero).",
+        )
+    if word_count > 0:
+        min_dur = max(0.15, MIN_SEC_PER_WORD * word_count)
+        if stats.duration_sec < min_dur:
+            raise AudioValidationError(
+                "silent_voice",
+                f"Scene {scene_number} ({speaker_id}) duration={stats.duration_sec:.2f}s is "
+                f"implausibly short for {word_count} words (need >= {min_dur:.2f}s).",
+            )
+
+
 class KokoroTTSProvider(TTSProvider):
     """Kokoro-82M open-weights TTS provider with lazy [kaggle] dependency loading."""
 
@@ -199,6 +313,7 @@ class KokoroTTSProvider(TTSProvider):
         self._sample_rate = sample_rate
         self._require_espeak = require_espeak
         self._pipelines: dict[str, Any] = {}
+        self._active_local_dir: Path | None = None
 
     @property
     def provider_name(self) -> str:
@@ -224,17 +339,45 @@ class KokoroTTSProvider(TTSProvider):
         raw = float(char.voice_style.speaking_rate_wpm) / 135.0
         return round(max(0.75, min(1.35, raw)), 2)
 
-    def _resolve_repo_or_local_dir(self) -> str:
+    def _resolve_local_kokoro_dir(self) -> Path | None:
         base_dir = self._models_dir
         if base_dir is None:
             env_dir = os.environ.get("KIDSTUBE_MODELS_DIR", "").strip()
             if env_dir:
                 base_dir = Path(env_dir)
-        if base_dir is not None:
-            local_dir = base_dir / "tts_kokoro"
-            if local_dir.is_dir() and any(local_dir.iterdir()):
-                return str(local_dir)
-        return self._model_id
+        if base_dir is None:
+            return None
+        local_dir = base_dir / "tts_kokoro"
+        if not local_dir.exists():
+            return None
+        validate_kokoro_local_dir(local_dir)
+        return local_dir
+
+    def _resolve_repo_or_local_dir(self) -> str:
+        """Backward-compatible source label for logging/diagnostics."""
+        local_dir = self._resolve_local_kokoro_dir()
+        return str(local_dir) if local_dir is not None else self._model_id
+
+    def _resolve_voice_arg(self, voice_id: str, local_dir: Path | None) -> str:
+        if local_dir is None or self._pipeline_factory is not None:
+            return voice_id
+        voices_dir = local_dir / "voices"
+        resolved_parts: list[str] = []
+        for raw_part in voice_id.split(","):
+            part = raw_part.strip()
+            if not part:
+                continue
+            voice_pt = Path(part) if part.endswith(".pt") else (voices_dir / f"{part}.pt")
+            if not voice_pt.is_file():
+                available = sorted(p.stem for p in voices_dir.glob("*.pt"))[:12]
+                raise RuntimeError(
+                    f"Kokoro voice file not found at '{voice_pt}' for voice '{part}'. "
+                    f"Available voices in '{voices_dir}': {available}"
+                )
+            resolved_parts.append(str(voice_pt))
+        if not resolved_parts:
+            raise RuntimeError(f"Empty Kokoro voice identifier: {voice_id!r}")
+        return ",".join(resolved_parts)
 
     def _get_pipeline(self, lang_code: str) -> Any:
         if lang_code in self._pipelines:
@@ -253,6 +396,7 @@ class KokoroTTSProvider(TTSProvider):
             )
 
         try:
+            import kokoro as kokoro_pkg
             import numpy  # noqa: F401
             import soundfile  # noqa: F401
             from kokoro import KPipeline
@@ -260,18 +404,56 @@ class KokoroTTSProvider(TTSProvider):
             raise RuntimeError(
                 "Missing optional [kaggle] / Kokoro dependencies required for 'kokoro' TTS "
                 "(kokoro, misaki, soundfile, numpy, torch). Install: pip install -e '.[kaggle]' "
-                "and pip install --ignore-requires-python 'kokoro>=0.9.4' 'misaki[en]>=0.9.4' "
-                "soundfile"
+                "and pip install --no-deps --ignore-requires-python 'kokoro>=0.9.4' 'misaki>=0.9.4'"
             ) from exc
 
-        repo_id = self._resolve_repo_or_local_dir()
-        logger.info(
-            "Loading KokoroTTSProvider pipeline (lang_code=%s, repo=%s)", lang_code, repo_id
-        )
-        try:
-            pipe = KPipeline(lang_code=lang_code, repo_id=repo_id)
-        except TypeError:
-            pipe = KPipeline(lang_code=lang_code)
+        local_dir = self._resolve_local_kokoro_dir()
+        self._active_local_dir = local_dir
+        if local_dir is not None:
+            config_path, weights_path = validate_kokoro_local_dir(local_dir)
+            kmodel_cls = getattr(kokoro_pkg, "KModel", None)
+            if kmodel_cls is None:
+                raise RuntimeError(
+                    "Kokoro local weights require `kokoro.KModel(config=..., model=...)`, "
+                    "which was not exported by the installed `kokoro` package."
+                )
+            logger.info(
+                "Loading local KokoroTTSProvider from '%s' (config=%s, model=%s, lang_code=%s)",
+                local_dir,
+                config_path.name,
+                weights_path.name,
+                lang_code,
+            )
+            try:
+                kmodel = kmodel_cls(
+                    repo_id=self._model_id,
+                    config=str(config_path),
+                    model=str(weights_path),
+                )
+            except TypeError:
+                kmodel = kmodel_cls(config=str(config_path), model=str(weights_path))
+            try:
+                import torch
+
+                device = "cuda" if hasattr(torch, "cuda") and torch.cuda.is_available() else "cpu"
+                if hasattr(kmodel, "to"):
+                    kmodel = kmodel.to(device)
+                if hasattr(kmodel, "eval"):
+                    kmodel = kmodel.eval()
+            except ImportError:
+                pass
+            pipe = KPipeline(lang_code=lang_code, repo_id=self._model_id, model=kmodel)
+        else:
+            logger.info(
+                "Loading KokoroTTSProvider from Hugging Face repo (lang_code=%s, repo_id=%s)",
+                lang_code,
+                self._model_id,
+            )
+            try:
+                pipe = KPipeline(lang_code=lang_code, repo_id=self._model_id)
+            except TypeError:
+                pipe = KPipeline(lang_code=lang_code)
+
         self._pipelines[lang_code] = pipe
         return pipe
 
@@ -281,14 +463,17 @@ class KokoroTTSProvider(TTSProvider):
         text: str,
         voice_id: str,
         speed: float,
-    ) -> tuple[list[int], list[Any]]:
-        """Run Kokoro pipeline on one dialogue line and collect audio + optional tokens."""
-        results = pipeline(text, voice=voice_id, speed=speed)
+    ) -> tuple[list[int], list[Any], int]:
+        """Run Kokoro pipeline on one dialogue line and concatenate all yielded chunks."""
+        voice_arg = self._resolve_voice_arg(voice_id, self._active_local_dir)
+        results = pipeline(text, voice=voice_arg, speed=speed)
         line_samples: list[int] = []
         collected_tokens: list[Any] = []
         chunk_offset_sec = 0.0
+        chunk_count = 0
 
         for item in results:
+            chunk_count += 1
             raw_audio, chunk_tokens = _extract_chunk_audio_and_tokens(item)
             chunk_pcm = _to_pcm16_samples(raw_audio)
             if chunk_tokens:
@@ -316,7 +501,7 @@ class KokoroTTSProvider(TTSProvider):
             line_samples.extend(chunk_pcm)
             chunk_offset_sec += len(chunk_pcm) / float(self._sample_rate)
 
-        return line_samples, collected_tokens
+        return line_samples, collected_tokens, chunk_count
 
     def synthesize_script(
         self,
@@ -339,10 +524,13 @@ class KokoroTTSProvider(TTSProvider):
             segments.append((scene.scene_number, scene.speaker_id, scene.line))
 
         combined_samples: list[int] = []
+        unpadded_speech_samples: list[int] = []
         word_timings: list[WordTiming] = []
         scene_timings: list[SceneAudioTiming] = []
+        line_metrics: list[VoiceLineMetric] = []
         cursor_sec = 0.0
         last_word_end = 0.0
+        total_words = 0
 
         for seg_idx, (scene_number, speaker_id, text) in enumerate(segments):
             char = bible.get_character(speaker_id)
@@ -350,15 +538,49 @@ class KokoroTTSProvider(TTSProvider):
             speed = self.resolve_speed(char)
 
             seg_start = cursor_sec
-            line_samples, tokens = self._synthesize_line(
+            line_samples, tokens, chunk_count = self._synthesize_line(
                 pipeline=pipeline,
                 text=text.strip(),
                 voice_id=voice_id,
                 speed=speed,
             )
-            line_duration = len(line_samples) / float(self._sample_rate)
             words = [w for w in text.strip().split() if w]
+            total_words += len(words)
 
+            line_stats = compute_pcm16_stats(line_samples, self._sample_rate)
+            line_metric = VoiceLineMetric(
+                scene_number=scene_number,
+                speaker_id=speaker_id,
+                voice_id=voice_id,
+                word_count=len(words),
+                duration_sec=round(line_stats.duration_sec, 3),
+                peak=round(line_stats.peak, 4),
+                rms=round(line_stats.rms, 5),
+                peak_db=line_stats.peak_db,
+                rms_db=line_stats.rms_db,
+                sample_rate=self._sample_rate,
+            )
+            line_metrics.append(line_metric)
+            logger.info(
+                "Kokoro line scene=%d speaker=%s voice=%s chunks=%d dur=%.2fs peak=%.4f "
+                "rms=%.4f (%d words)",
+                scene_number,
+                speaker_id,
+                voice_id,
+                chunk_count,
+                line_stats.duration_sec,
+                line_stats.peak,
+                line_stats.rms,
+                len(words),
+            )
+            _check_line_voice_guard(
+                line_stats,
+                word_count=len(words),
+                scene_number=scene_number,
+                speaker_id=speaker_id,
+            )
+
+            line_duration = len(line_samples) / float(self._sample_rate)
             aligned = _align_kokoro_tokens_to_words(
                 words=words,
                 tokens=tokens,
@@ -391,6 +613,7 @@ class KokoroTTSProvider(TTSProvider):
                     )
                 )
 
+            unpadded_speech_samples.extend(line_samples)
             pause_sec = 0.45 if seg_idx < len(segments) - 1 else 0.80
             pause_samples = [0] * int(round(pause_sec * self._sample_rate))
             seg_samples = [*line_samples, *pause_samples]
@@ -410,6 +633,21 @@ class KokoroTTSProvider(TTSProvider):
                 )
             )
 
+        # Verify total unpadded speech BEFORE zero-padding to min_voice_sec
+        speech_stats = compute_pcm16_stats(unpadded_speech_samples, self._sample_rate)
+        min_total_speech = max(0.8, MIN_SEC_PER_WORD * max(total_words, 1))
+        if (
+            speech_stats.peak < MIN_VOICE_PEAK
+            or speech_stats.rms < MIN_VOICE_RMS
+            or speech_stats.duration_sec < min_total_speech
+        ):
+            raise AudioValidationError(
+                "silent_voice",
+                f"Combined unpadded speech failed guard (dur={speech_stats.duration_sec:.2f}s, "
+                f"need >= {min_total_speech:.2f}s, peak={speech_stats.peak:.4f}, "
+                f"rms={speech_stats.rms:.5f}).",
+            )
+
         min_voice_sec = 30.5
         if cursor_sec < min_voice_sec:
             pad_count = int(round((min_voice_sec - cursor_sec) * self._sample_rate))
@@ -423,10 +661,15 @@ class KokoroTTSProvider(TTSProvider):
         total_duration = round(len(combined_samples) / float(self._sample_rate), 3)
 
         logger.info(
-            "KokoroTTSProvider synthesized %d words across %d segments (%.2fs total, lang=%s)",
+            "KokoroTTSProvider synthesized %d words across %d segments "
+            "(speech=%.2fs, padded=%.2fs, peak=%.3f, rms=%.4f, sr=%d, lang=%s)",
             len(word_timings),
             len(scene_timings),
+            speech_stats.duration_sec,
             total_duration,
+            speech_stats.peak,
+            speech_stats.rms,
+            self._sample_rate,
             lang_code,
         )
         return VoiceSynthesisResult(
@@ -436,4 +679,91 @@ class KokoroTTSProvider(TTSProvider):
             scene_timings=scene_timings,
             provider_name=self.provider_name,
             language=script.language,
+            sample_rate=self._sample_rate,
+            line_metrics=line_metrics,
         )
+
+
+def run_kokoro_character_voice_check(
+    *,
+    bible: CharacterBible,
+    languages: LanguagesCatalog,
+    out_dir: Path,
+    language: str = "en",
+    provider: KokoroTTSProvider | None = None,
+    model_id: str = "hexgrad/Kokoro-82M",
+) -> dict[str, Any]:
+    """Synthesize one test sentence per character voice and write WAVs + peak/RMS report."""
+    import json
+
+    active = provider or KokoroTTSProvider(model_id=model_id, languages=languages)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lang_code = active.resolve_lang_code(language)
+    pipeline = active._get_pipeline(lang_code)
+
+    results: list[dict[str, Any]] = []
+    for char in bible.characters:
+        voice_id = active.resolve_voice_id(char, language)
+        speed = active.resolve_speed(char)
+        sample_text = (
+            f"Hello! I am {char.name}, checking my bright storybook voice for Pipo and Friends."
+        )
+        samples, _tokens, chunk_count = active._synthesize_line(
+            pipeline=pipeline,
+            text=sample_text,
+            voice_id=voice_id,
+            speed=speed,
+        )
+        stats = compute_pcm16_stats(samples, active._sample_rate)
+        words = sample_text.split()
+        _check_line_voice_guard(
+            stats,
+            word_count=len(words),
+            scene_number=0,
+            speaker_id=char.id,
+        )
+        wav_path = out_dir / f"{char.id}_{voice_id}.wav"
+        _write_pcm16_wav(wav_path, samples, active._sample_rate)
+        entry = {
+            "character_id": char.id,
+            "character_name": char.name,
+            "voice_id": voice_id,
+            "lang_code": lang_code,
+            "speed": speed,
+            "chunks": chunk_count,
+            "sample_rate": active._sample_rate,
+            "duration_sec": round(stats.duration_sec, 3),
+            "peak": round(stats.peak, 4),
+            "rms": round(stats.rms, 5),
+            "peak_db": stats.peak_db,
+            "rms_db": stats.rms_db,
+            "wav_path": str(wav_path),
+        }
+        logger.info(
+            "Voice check %s (%s): dur=%.2fs peak=%.4f (%.1f dB) rms=%.4f (%.1f dB) -> %s",
+            char.id,
+            voice_id,
+            stats.duration_sec,
+            stats.peak,
+            stats.peak_db,
+            stats.rms,
+            stats.rms_db,
+            wav_path,
+        )
+        results.append(entry)
+
+    report = {
+        "provider": active.provider_name,
+        "language": language,
+        "lang_code": lang_code,
+        "sample_rate": active._sample_rate,
+        "voice_count": len(results),
+        "all_audible": all(
+            r["peak"] >= MIN_VOICE_PEAK and r["rms"] >= MIN_VOICE_RMS for r in results
+        ),
+        "voices": results,
+    }
+    report_path = out_dir / "voice_check_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    report["report_path"] = str(report_path)
+    return report

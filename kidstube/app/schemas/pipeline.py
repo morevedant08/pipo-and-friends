@@ -92,6 +92,21 @@ class SceneAudioTiming(BaseModel):
     end_sec: float = Field(ge=0.0)
 
 
+class VoiceLineMetric(BaseModel):
+    """Per-line loudness and duration metrics recorded after TTS synthesis."""
+
+    scene_number: int = Field(ge=0)
+    speaker_id: str
+    voice_id: str = ""
+    word_count: int = Field(ge=0)
+    duration_sec: float = Field(ge=0.0)
+    peak: float = Field(ge=0.0)
+    rms: float = Field(ge=0.0)
+    peak_db: float = -120.0
+    rms_db: float = -120.0
+    sample_rate: int = 24000
+
+
 class VoiceSynthesisResult(BaseModel):
     """Full synthesized voice track and word timings for a script."""
 
@@ -101,6 +116,8 @@ class VoiceSynthesisResult(BaseModel):
     scene_timings: list[SceneAudioTiming]
     provider_name: str
     language: str = "en"
+    sample_rate: int = 24000
+    line_metrics: list[VoiceLineMetric] = Field(default_factory=list)
 
 
 class VisualAsset(BaseModel):
@@ -126,6 +143,8 @@ class RenderResult(BaseModel):
     fps: int = 30
     captions_count: int = 0
     ffmpeg_command: str = ""
+    audio_debug_dir: str = ""
+    audio_report_path: str = ""
 
 
 class SafetyCheckResult(BaseModel):
@@ -336,6 +355,17 @@ class FetchSummary(BaseModel):
     imported_video_ids: list[int] = Field(default_factory=list)
     imported_assets_count: int = 0
     skipped_existing_assets_count: int = 0
+    audio_debug_count: int = 0
+
+
+class MockPurgeSummary(BaseModel):
+    """Summary returned by `kidstube purge-mock`."""
+
+    dry_run: bool = False
+    confirmed: bool = True
+    matched_count: int = 0
+    deleted_video_ids: list[int] = Field(default_factory=list)
+    deleted_titles: list[str] = Field(default_factory=list)
 
 
 class KagglePushSummary(BaseModel):

@@ -170,6 +170,11 @@ def run_batch_pipeline(
 
         shutil.copy2(execution.render.video_path, final_mp4)
         shutil.copy2(execution.render.thumbnail_path, final_thumb)
+        if execution.render.audio_debug_dir:
+            src_debug = Path(execution.render.audio_debug_dir)
+            if src_debug.is_dir():
+                dest_debug = resolved_out / "audio_debug" / stem
+                shutil.copytree(src_debug, dest_debug, dirs_exist_ok=True)
 
         # Update DB video row paths to point to the final exported MP4 & thumbnail
         video_row = session.get(Video, execution.summary.video_id)
@@ -205,6 +210,7 @@ def run_batch_pipeline(
                 "llm": execution.providers.llm.provider_name,
                 "tts": execution.providers.tts.provider_name,
                 "image": execution.providers.image.provider_name,
+                "render": execution.render_provider,
                 "youtube": execution.providers.youtube.provider_name,
             },
             privacy_status="private",

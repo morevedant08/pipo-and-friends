@@ -118,12 +118,12 @@ Authenticate the Kaggle CLI (`pip install -e ".[tools]"`) using `~/.kaggle/acces
 
 ```bash
 # Push a parameterized temporary notebook copy to Kaggle (`kaggle/kernel-metadata.json` generated automatically):
-kidstube kaggle push --mode check      # Fast environment + import + 1-sentence Kokoro check (no LLM/FLUX download)
+kidstube kaggle push --mode check      # Downloads Kokoro only; checks env + synthesizes 1 WAV per character voice with peak/RMS
 kidstube kaggle push --mode assets
 kidstube kaggle push --mode batch --n 5
 kidstube kaggle status
 
-# Download outputs via Kaggle API and queue for review:
+# Download outputs via Kaggle API (including failures/ and audio_debug/) and queue for review:
 kidstube fetch
 # Or override kernel explicitly:
 python -m app.cli fetch --kernel <kaggle-username>/<kernel-slug>
@@ -142,7 +142,12 @@ python -m app.cli review
 python -m app.cli review --list
 python -m app.cli review --approve 1
 python -m app.cli review --reject 2 --notes "Adjust pacing"
+
+# Remove mock-generated test videos from the review queue and database (asks for confirmation):
+kidstube purge-mock
 ```
+
+> Videos made with mock providers (`mock_llm`, `mock_tts`, `mock_image`, or mock render) display provider badges and a red **`MOCK - test audio/art`** badge in `/review` and CLI queue listings, and cannot be approved or published. Real renders run mandatory `[silent_voice]` and `[voice_inaudible]` audio guards and save `voice.wav` (24 kHz mono), `bgm.wav`, and `audio_report.json` under `<out>/audio_debug/`.
 
 ### 5. Publish approved videos (`publish`)
 

@@ -11,6 +11,13 @@ from typing import Any
 
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
+from app.render.audio_metrics import (
+    AudioValidationError,
+    measure_media_audio_stats,
+    measure_wav_stats,
+    probe_audio_stream,
+    resample_wav_to_mono_pcm16,
+)
 from app.render.bgm import generate_royalty_free_bgm
 from app.render.captions import CaptionOverlay, render_caption_overlays
 from app.schemas.pipeline import RenderResult, VisualAsset, VoiceSynthesisResult
@@ -395,19 +402,106 @@ def render_short_video(
         ffmpeg_threads=render_cfg.ffmpeg_threads,
     )
 
-    # Generate royalty-free procedural BGM & mix with narration
+    # Generate royalty-free procedural BGM, normalize voice & BGM at 24 kHz mono,
+    # enforce [silent_voice] & [voice_inaudible] guards, and mix with normalize=0.
+    target_sr = max(int(render_cfg.target_audio_sample_rate), 8000)
+    dur_str = f"{total_duration:.3f}"
+    audio_debug_dir = output_dir / "audio_debug"
+    audio_debug_dir.mkdir(parents=True, exist_ok=True)
+    debug_voice_wav = audio_debug_dir / "voice.wav"
+    debug_bgm_wav = audio_debug_dir / "bgm.wav"
+    audio_report_path = audio_debug_dir / "audio_report.json"
+
+    voice_src = Path(voice.combined_audio_path)
+    voice_input_stats = measure_wav_stats(voice_src, max_duration_sec=total_duration)
+    resample_wav_to_mono_pcm16(
+        voice_src,
+        debug_voice_wav,
+        target_sample_rate=target_sr,
+        duration_sec=total_duration,
+        ffmpeg_bin=ffmpeg_bin,
+    )
+    debug_voice_stats = measure_wav_stats(debug_voice_wav)
+    speech_rms_db = (
+        debug_voice_stats.active_rms_db
+        if debug_voice_stats.active_rms_db is not None
+        else debug_voice_stats.rms_db
+    )
+    if debug_voice_stats.peak < 0.02 or speech_rms_db < -50.5:
+        raise AudioValidationError(
+            "silent_voice",
+            f"Prepared voice track is silent (peak={debug_voice_stats.peak:.4f}, "
+            f"speech_rms_db={speech_rms_db:.2f} dBFS).",
+        )
+
     bgm_path = output_dir / "audio" / "bgm.wav"
-    generate_royalty_free_bgm(bgm_path, duration_sec=total_duration)
+    generate_royalty_free_bgm(bgm_path, duration_sec=total_duration, sample_rate=target_sr)
+    raw_bgm_stats = measure_wav_stats(bgm_path)
+
+    if render_cfg.bgm_target_below_voice_db is not None:
+        desired_bgm_rms_db = speech_rms_db - float(render_cfg.bgm_target_below_voice_db)
+        bgm_gain_db = round(max(-60.0, min(12.0, desired_bgm_rms_db - raw_bgm_stats.rms_db)), 3)
+    else:
+        bgm_gain_db = round(float(render_cfg.bgm_volume_db), 3)
+
+    if render_cfg.enable_bgm_ducking:
+        bgm_prep_filter = (
+            f"[0:a]aresample={target_sr}:async=1,volume={bgm_gain_db:.3f}dB,"
+            f"atrim=duration={dur_str}[bscaled];"
+            f"[1:a]aresample={target_sr}:async=1,atrim=duration={dur_str}[vsc];"
+            f"[bscaled][vsc]sidechaincompress=threshold=-30dB:ratio=3:attack=20:release=250,"
+            f"aformat=sample_rates={target_sr}:channel_layouts=mono[bout]"
+        )
+    else:
+        bgm_prep_filter = (
+            f"[0:a]aresample={target_sr}:async=1,volume={bgm_gain_db:.3f}dB,"
+            f"atrim=duration={dur_str},"
+            f"aformat=sample_rates={target_sr}:channel_layouts=mono[bout]"
+        )
+    _run_ffmpeg(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(bgm_path),
+            "-i",
+            str(debug_voice_wav),
+            "-filter_complex",
+            bgm_prep_filter,
+            "-map",
+            "[bout]",
+            "-c:a",
+            "pcm_s16le",
+            "-ar",
+            str(target_sr),
+            "-ac",
+            "1",
+            "-t",
+            dur_str,
+            str(debug_bgm_wav),
+        ]
+    )
+
+    prepared_bgm_stats = measure_wav_stats(debug_bgm_wav)
+    voice_over_bgm_db = round(speech_rms_db - prepared_bgm_stats.rms_db, 3)
+    if voice_over_bgm_db < float(render_cfg.min_voice_over_bgm_db):
+        raise AudioValidationError(
+            "voice_inaudible",
+            f"Speech RMS ({speech_rms_db:.2f} dBFS) is only {voice_over_bgm_db:.2f} dB "
+            f"above BGM ({prepared_bgm_stats.rms_db:.2f} dBFS); "
+            f"minimum required is {render_cfg.min_voice_over_bgm_db:.1f} dB.",
+        )
 
     final_video_path = output_dir / "short.mp4"
     thumbnail_path = output_dir / "thumbnail.png"
     shutil.copy2(title_asset.image_path, thumbnail_path)
 
-    dur_str = f"{total_duration:.3f}"
     audio_filter = (
-        f"[1:a]apad=whole_dur={dur_str}[voice];"
-        f"[2:a]volume={render_cfg.bgm_volume_db}dB,atrim=duration={dur_str}[bgm];"
-        f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+        f"[1:a]aresample={target_sr}:async=1,"
+        f"aformat=sample_rates={target_sr}:channel_layouts=mono[voice];"
+        f"[2:a]aresample={target_sr}:async=1,"
+        f"aformat=sample_rates={target_sr}:channel_layouts=mono[bgm];"
+        f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
     )
     final_cmd = [
         ffmpeg_bin,
@@ -415,9 +509,9 @@ def render_short_video(
         "-i",
         str(captioned_mp4),
         "-i",
-        voice.combined_audio_path,
+        str(debug_voice_wav),
         "-i",
-        str(bgm_path),
+        str(debug_bgm_wav),
         "-filter_complex",
         audio_filter,
         "-map",
@@ -426,7 +520,6 @@ def render_short_video(
         "[aout]",
         "-t",
         dur_str,
-        *(["-t", f"{total_duration:.3f}"] if test_limit is not None else []),
         *(["-threads", str(render_cfg.ffmpeg_threads)] if render_cfg.ffmpeg_threads > 0 else []),
         "-c:v",
         render_cfg.video_codec,
@@ -438,6 +531,10 @@ def render_short_video(
         str(render_cfg.crf),
         "-c:a",
         render_cfg.audio_codec,
+        "-ar",
+        str(target_sr),
+        "-ac",
+        "1",
         "-b:a",
         "192k",
         "-movflags",
@@ -446,8 +543,10 @@ def render_short_video(
     ]
     _run_ffmpeg(final_cmd)
 
-    # Verify final MP4 properties via ffprobe
+    # Verify final MP4 properties & write audio_report.json
     meta = probe_video_metadata(final_video_path)
+    audio_stream = probe_audio_stream(final_video_path)
+    final_audio_stats = measure_media_audio_stats(final_video_path, ffmpeg_bin=ffmpeg_bin)
     probed_duration = float(meta["format"]["duration"])
     streams = meta.get("streams", [])
     video_streams = [
@@ -456,23 +555,69 @@ def render_short_video(
     probed_w = int(video_streams[0]["width"]) if video_streams else render_cfg.width
     probed_h = int(video_streams[0]["height"]) if video_streams else render_cfg.height
 
+    report_payload = {
+        "voice_provider": voice.provider_name,
+        "sample_rates": {
+            "voice_input_hz": voice_input_stats.sample_rate,
+            "bgm_raw_hz": raw_bgm_stats.sample_rate,
+            "debug_wav_hz": target_sr,
+            "final_mp4_audio_hz": int(audio_stream.get("sample_rate", target_sr))
+            if audio_stream
+            else target_sr,
+        },
+        "line_metrics": [m.model_dump() for m in voice.line_metrics],
+        "voice_stats": {
+            "duration_sec": debug_voice_stats.duration_sec,
+            "peak": debug_voice_stats.peak,
+            "rms": debug_voice_stats.rms,
+            "peak_db": debug_voice_stats.peak_db,
+            "rms_db": debug_voice_stats.rms_db,
+            "active_rms_db": speech_rms_db,
+        },
+        "bgm_stats": {
+            "raw_rms_db": raw_bgm_stats.rms_db,
+            "mix_gain_db": bgm_gain_db,
+            "ducking_enabled": bool(render_cfg.enable_bgm_ducking),
+            "mixed_rms_db": prepared_bgm_stats.rms_db,
+            "mixed_peak_db": prepared_bgm_stats.peak_db,
+        },
+        "mix": {
+            "amix_normalize": False,
+            "target_below_voice_db": render_cfg.bgm_target_below_voice_db,
+            "min_required_diff_db": render_cfg.min_voice_over_bgm_db,
+            "voice_over_bgm_db": voice_over_bgm_db,
+            "passed": True,
+        },
+        "final_mp4_audio": {
+            "stream": audio_stream,
+            "stats": final_audio_stats,
+        },
+    }
+    audio_report_path.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+
     logger.info(
-        "Rendered 9:16 MP4 (%dx%d, %.2fs, %d caption overlays) -> %s",
+        "Rendered 9:16 MP4 (%dx%d, %.2fs, speech=%.1fdB, bgm=%.1fdB, +%.1fdB delta, "
+        "final_rms=%s dB) -> %s",
         probed_w,
         probed_h,
         probed_duration,
-        len(overlays),
+        speech_rms_db,
+        prepared_bgm_stats.rms_db,
+        voice_over_bgm_db,
+        final_audio_stats.get("rms_db", "n/a"),
         final_video_path,
     )
     result = RenderResult(
         video_path=str(final_video_path),
         thumbnail_path=str(thumbnail_path),
-        bgm_audio_path=str(bgm_path),
+        bgm_audio_path=str(debug_bgm_wav),
         duration_sec=round(probed_duration, 3),
         width=probed_w,
         height=probed_h,
         fps=render_cfg.fps,
         captions_count=len(overlays),
         ffmpeg_command=shlex.join(final_cmd),
+        audio_debug_dir=str(audio_debug_dir),
+        audio_report_path=str(audio_report_path),
     )
     return result, overlays

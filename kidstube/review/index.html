@@ -83,6 +83,10 @@
     .badge.approved { background: #dcfce7; color: #166534; }
     .badge.rejected { background: #fee2e2; color: #991b1b; }
     .badge.flagged { background: #fef3c7; color: #92400e; }
+    .badge.mock-badge { background: #dc2626; color: #ffffff; }
+    .badge.provider-badge { background: #e8eef7; color: #334155; }
+    .badge.provider-badge.is-mock { background: #fee2e2; color: #991b1b; }
+    .btn-approve:disabled { background: #9ca3af; cursor: not-allowed; opacity: 0.7; }
     .safety-note { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; padding: 6px 8px; font-size: 0.8rem; color: #92400e; }
     .title { font-weight: 700; font-size: 1.05rem; }
     .lesson { font-size: 0.88rem; color: var(--muted); }
@@ -128,7 +132,15 @@
       loadQueue();
     }
     async function decide(videoId, action) {
-      await fetch(`/review/${videoId}/${action}`, { method: 'POST' });
+      const res = await fetch(`/review/${videoId}/${action}`, { method: 'POST' });
+      if (!res.ok) {
+        let msg = `Action '${action}' refused (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data && data.detail) msg = data.detail;
+        } catch (_err) {}
+        alert(msg);
+      }
       loadQueue();
     }
     function escapeHtml(text) {
@@ -159,6 +171,7 @@
           </div>
           <div class="body">
             <div class="badges">
+              ${item.is_mock ? `<span class="badge mock-badge">${escapeHtml(item.mock_badge_label || 'MOCK - test audio/art')}</span>` : ''}
               <span class="badge ${item.review_status}">${item.review_status}</span>
               <span class="badge">${item.format_id}</span>
               <span class="badge">${item.duration_sec.toFixed(1)}s</span>
@@ -166,11 +179,17 @@
               <span class="badge">kids: ${escapeHtml(item.made_for_kids)}</span>
               ${item.safety_flagged ? '<span class="badge flagged">flagged</span>' : ''}
             </div>
+            <div class="badges">
+              <span class="badge provider-badge ${String(item.providers?.llm || '').includes('mock') ? 'is-mock' : ''}">llm: ${escapeHtml(item.providers?.llm || 'unknown')}</span>
+              <span class="badge provider-badge ${String(item.providers?.tts || '').includes('mock') ? 'is-mock' : ''}">tts: ${escapeHtml(item.providers?.tts || 'unknown')}</span>
+              <span class="badge provider-badge ${String(item.providers?.image || '').includes('mock') ? 'is-mock' : ''}">image: ${escapeHtml(item.providers?.image || 'unknown')}</span>
+              <span class="badge provider-badge ${String(item.providers?.render || '').includes('mock') ? 'is-mock' : ''}">render: ${escapeHtml(item.providers?.render || 'ffmpeg')}</span>
+            </div>
             <div class="title">#${item.video_id} — ${escapeHtml(item.title)}</div>
             <div class="lesson">${escapeHtml(item.lesson_or_fact || item.description)}</div>
             ${item.safety_flagged && item.safety_reasons && item.safety_reasons.length ? `<div class="safety-note">Review flag: ${escapeHtml(item.safety_reasons.join('; '))}</div>` : ''}
             <div class="actions">
-              <button class="btn-approve" onclick="decide(${item.video_id}, 'approve')">Approve</button>
+              <button class="btn-approve" ${item.is_mock ? 'disabled title="Mock videos cannot be approved or published"' : ''} onclick="decide(${item.video_id}, 'approve')">Approve</button>
               <button class="btn-reject" onclick="decide(${item.video_id}, 'reject')">Reject</button>
             </div>
           </div>

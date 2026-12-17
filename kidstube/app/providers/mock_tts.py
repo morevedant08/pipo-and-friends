@@ -9,10 +9,12 @@ from pathlib import Path
 
 from app.core.logging import get_logger
 from app.providers.base import TTSProvider
+from app.render.audio_metrics import compute_pcm16_stats
 from app.schemas.config import CharacterBible
 from app.schemas.pipeline import (
     SceneAudioTiming,
     ScriptDraft,
+    VoiceLineMetric,
     VoiceSynthesisResult,
     WordTiming,
 )
@@ -103,6 +105,7 @@ class MockTTSProvider(TTSProvider):
         combined_samples: list[int] = []
         word_timings: list[WordTiming] = []
         scene_timings: list[SceneAudioTiming] = []
+        line_metrics: list[VoiceLineMetric] = []
         cursor_sec = 0.0
         word_counter = 0
 
@@ -113,6 +116,7 @@ class MockTTSProvider(TTSProvider):
             sec_per_word = 60.0 / float(char.voice_style.speaking_rate_wpm)
 
             seg_start = cursor_sec
+            speech_samples: list[int] = []
             seg_samples: list[int] = []
 
             words = [w for w in text.strip().split() if w]
@@ -134,10 +138,27 @@ class MockTTSProvider(TTSProvider):
                     )
                 )
 
+                speech_samples.extend(w_samples)
                 seg_samples.extend(w_samples)
                 seg_samples.extend(g_samples)
                 cursor_sec += (len(w_samples) + len(g_samples)) / SAMPLE_RATE
                 word_counter += 1
+
+            line_stats = compute_pcm16_stats(speech_samples, SAMPLE_RATE)
+            line_metrics.append(
+                VoiceLineMetric(
+                    scene_number=scene_number,
+                    speaker_id=speaker_id,
+                    voice_id="mock_sine",
+                    word_count=len(words),
+                    duration_sec=round(line_stats.duration_sec, 3),
+                    peak=round(line_stats.peak, 4),
+                    rms=round(line_stats.rms, 5),
+                    peak_db=line_stats.peak_db,
+                    rms_db=line_stats.rms_db,
+                    sample_rate=SAMPLE_RATE,
+                )
+            )
 
             # Brief natural pause between scenes (extra pause after final scene for outro card)
             pause_sec = 0.45 if seg_idx < len(segments) - 1 else 0.80
@@ -185,4 +206,6 @@ class MockTTSProvider(TTSProvider):
             scene_timings=scene_timings,
             provider_name=self.provider_name,
             language=script.language,
+            sample_rate=SAMPLE_RATE,
+            line_metrics=line_metrics,
         )

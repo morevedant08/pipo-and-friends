@@ -17,7 +17,7 @@ from app.core.logging import setup_logging
 from app.db.models import Video
 from app.db.session import create_db_engine, create_session_factory, get_session, init_db
 from app.pipeline.runner import run_mock_pipeline
-from app.publish.review_queue import list_review_items, set_review_decision
+from app.publish.review_queue import MockVideoError, list_review_items, set_review_decision
 from app.schemas.pipeline import AssetDecisionResult, MockRunSummary, ReviewDecisionResult
 from app.visuals.assets import (
     approve_asset,
@@ -186,6 +186,8 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
                 decision="approved",
                 notes=payload.notes if payload else "",
             )
+        except MockVideoError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

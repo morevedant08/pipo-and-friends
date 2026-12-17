@@ -16,6 +16,7 @@ from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.db.models import RenderJob, SafetyResult, Script, Topic, Video
 from app.providers.factory import ProviderRegistry, build_providers
+from app.render.audio_metrics import AudioValidationError
 from app.render.ffmpeg_renderer import render_short_video
 from app.safety.checker import (
     BasicFrameSafetyChecker,
@@ -76,6 +77,7 @@ class SingleVideoExecution:
     stage_timings: dict[str, float] = field(default_factory=dict)
     failure_artifacts: list[dict[str, str]] = field(default_factory=list)
     too_short_expanded_count: int = 0
+    render_provider: str = "ffmpeg"
 
 
 def execute_single_video_job(
@@ -234,14 +236,42 @@ def execute_single_video_job(
 
     script_sec = round(time.perf_counter() - t_script0, 3)
 
-    # 4. Synthesize voice + word timings
+    # 4. Synthesize voice + word timings (enforces [silent_voice] guard)
     t_voice0 = time.perf_counter()
-    voice_result = synthesize_voice_track(
-        script=script_draft,
-        config=config,
-        tts_provider=active_providers.tts,
-        output_dir=run_dir,
-    )
+    try:
+        voice_result = synthesize_voice_track(
+            script=script_draft,
+            config=config,
+            tts_provider=active_providers.tts,
+            output_dir=run_dir,
+        )
+    except AudioValidationError as exc:
+        topic_row.status = "skipped"
+        topic_row.metadata_json = {
+            **(topic_row.metadata_json or {}),
+            "skip_reason": str(exc),
+            "skip_category": exc.category,
+            "skip_attempts": outcome.attempt_number,
+        }
+        script_row.status = "rejected"
+        session.add(
+            SafetyResult(
+                script_id=script_row.id,
+                video_id=None,
+                stage=exc.category,
+                passed=False,
+                flagged_for_review=True,
+                reasons_json=[str(exc)],
+            )
+        )
+        session.commit()
+        raise TopicSkippedError(
+            topic_id=topic_row.id,
+            topic_key=topic_candidate.topic_key,
+            skip_reason=str(exc),
+            skip_category=exc.category,
+            attempts=outcome.attempt_number,
+        ) from exc
     voice_sec = round(time.perf_counter() - t_voice0, 3)
 
     # 5. Compose scene visuals from approved assets (or ephemeral mock assets) + frame safety
@@ -293,18 +323,51 @@ def execute_single_video_job(
             attempts=outcome.attempt_number,
         )
 
-    # 6. Render real 9:16 MP4 with captions & procedural BGM
+    # 6. Render real 9:16 MP4 with captions, BGM mix & [voice_inaudible] guard
     t_render0 = time.perf_counter()
     started_at = datetime.now(UTC)
-    render_result, caption_overlays = render_short_video(
-        title_asset=title_asset,
-        scene_assets=scene_assets,
-        voice=voice_result,
-        config=config,
-        output_dir=run_dir,
-    )
+    try:
+        render_result, caption_overlays = render_short_video(
+            title_asset=title_asset,
+            scene_assets=scene_assets,
+            voice=voice_result,
+            config=config,
+            output_dir=run_dir,
+        )
+    except AudioValidationError as exc:
+        topic_row.status = "skipped"
+        topic_row.metadata_json = {
+            **(topic_row.metadata_json or {}),
+            "skip_reason": str(exc),
+            "skip_category": exc.category,
+            "skip_attempts": outcome.attempt_number,
+        }
+        script_row.status = "rejected"
+        session.add(
+            SafetyResult(
+                script_id=script_row.id,
+                video_id=None,
+                stage=exc.category,
+                passed=False,
+                flagged_for_review=True,
+                reasons_json=[str(exc)],
+            )
+        )
+        session.commit()
+        raise TopicSkippedError(
+            topic_id=topic_row.id,
+            topic_key=topic_candidate.topic_key,
+            skip_reason=str(exc),
+            skip_category=exc.category,
+            attempts=outcome.attempt_number,
+        ) from exc
     completed_at = datetime.now(UTC)
     render_sec = round(time.perf_counter() - t_render0, 3)
+    render_provider_name = (
+        "mock_ffmpeg_tiny"
+        if config.settings.render.test_max_duration_sec is not None
+        else "ffmpeg"
+    )
 
     # 7. Persist Video, RenderJob, and ContentAttribute rows (no uploads here)
     video_row = Video(
@@ -364,6 +427,16 @@ def execute_single_video_job(
         render=render_result,
         voice_provider_name=active_providers.tts.provider_name,
     )
+    attr_row.extra_tags_json = {
+        **(attr_row.extra_tags_json or {}),
+        "providers": {
+            "llm": active_providers.llm.provider_name,
+            "tts": active_providers.tts.provider_name,
+            "image": active_providers.image.provider_name,
+            "render": render_provider_name,
+        },
+        "audio_debug_dir": render_result.audio_debug_dir,
+    }
     session.add(attr_row)
     session.commit()
 
@@ -412,6 +485,7 @@ def execute_single_video_job(
         stage_timings=stage_timings,
         failure_artifacts=outcome.failure_artifacts,
         too_short_expanded_count=outcome.too_short_expanded_count,
+        render_provider=render_provider_name,
     )
 
 

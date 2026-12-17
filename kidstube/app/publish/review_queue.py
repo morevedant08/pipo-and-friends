@@ -1,14 +1,91 @@
-"""Lightweight Mac review queue operations for approve/reject workflow."""
+"""Lightweight Mac review queue operations, mock provenance checks, and mock cleanup."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.db.models import SafetyResult, Script, Upload, Video
-from app.schemas.pipeline import ReviewDecisionResult
+from app.db.models import (
+    ContentAttribute,
+    Metric,
+    RenderJob,
+    SafetyResult,
+    Script,
+    Topic,
+    Upload,
+    Video,
+)
+from app.schemas.pipeline import MockPurgeSummary, ReviewDecisionResult
+
+MOCK_BADGE_LABEL = "MOCK - test audio/art"
+_CONTENT_PROVIDER_KEYS = ("llm", "tts", "image", "render")
+
+
+class MockVideoError(ValueError):
+    """Raised when attempting to approve or publish a mock-generated video."""
+
+
+def resolve_video_providers(
+    session: Session,
+    video: Video,
+    upload: Upload | None = None,
+) -> dict[str, str]:
+    """Resolve llm/tts/image/render providers that produced a Video across DB records."""
+    script = session.get(Script, video.script_id)
+    render_job = session.scalar(
+        select(RenderJob).where(RenderJob.video_id == video.id).order_by(RenderJob.id.desc())
+    )
+    attr = session.scalar(select(ContentAttribute).where(ContentAttribute.video_id == video.id))
+
+    resolved: dict[str, str] = {}
+    if upload and isinstance(upload.metadata_json, dict):
+        meta_providers = upload.metadata_json.get("providers")
+        if isinstance(meta_providers, dict):
+            for key in _CONTENT_PROVIDER_KEYS:
+                val = str(meta_providers.get(key, "") or "").strip()
+                if val:
+                    resolved[key] = val
+
+    if attr and isinstance(attr.extra_tags_json, dict):
+        tag_providers = attr.extra_tags_json.get("providers")
+        if isinstance(tag_providers, dict):
+            for key in _CONTENT_PROVIDER_KEYS:
+                if key not in resolved:
+                    val = str(tag_providers.get(key, "") or "").strip()
+                    if val:
+                        resolved[key] = val
+
+    if "llm" not in resolved and script is not None and script.provider_name:
+        resolved["llm"] = str(script.provider_name).strip()
+    if "tts" not in resolved:
+        if render_job is not None and render_job.tts_provider:
+            resolved["tts"] = str(render_job.tts_provider).strip()
+        elif attr is not None and attr.voice_profile:
+            resolved["tts"] = str(attr.voice_profile).strip()
+    if "image" not in resolved and render_job is not None and render_job.image_provider:
+        resolved["image"] = str(render_job.image_provider).strip()
+    if "render" not in resolved:
+        resolved["render"] = "ffmpeg"
+
+    return {key: resolved.get(key, "unknown") for key in _CONTENT_PROVIDER_KEYS}
+
+
+def mock_provider_reasons(providers: Mapping[str, str]) -> list[str]:
+    """Return any content provider fields (`llm`/`tts`/`image`/`render`) marked as mock."""
+    reasons: list[str] = []
+    for key in _CONTENT_PROVIDER_KEYS:
+        val = str(providers.get(key, "") or "").strip()
+        if "mock" in val.lower():
+            reasons.append(f"{key}={val}")
+    return reasons
+
+
+def is_mock_video(providers: Mapping[str, str]) -> bool:
+    """True when any of llm/tts/image/render came from a mock/test provider."""
+    return bool(mock_provider_reasons(providers))
 
 
 def ensure_upload_record(session: Session, video: Video) -> Upload:
@@ -32,7 +109,7 @@ def ensure_upload_record(session: Session, video: Video) -> Upload:
 def list_review_items(
     session: Session, status_filter: str | None = None
 ) -> list[dict[str, Any]]:
-    """Return all videos in the review queue with safe defaults and script metadata."""
+    """Return all videos in the review queue with provider badges, mock flags, and metadata."""
     videos = session.scalars(select(Video).order_by(Video.id.desc())).all()
     items: list[dict[str, Any]] = []
     for video in videos:
@@ -54,6 +131,11 @@ def list_review_items(
             for reason in row.reasons_json or []:
                 if reason not in safety_reasons:
                     safety_reasons.append(reason)
+
+        providers = resolve_video_providers(session, video, upload)
+        mock_reasons = mock_provider_reasons(providers)
+        is_mock = bool(mock_reasons)
+
         items.append(
             {
                 "video_id": video.id,
@@ -68,6 +150,10 @@ def list_review_items(
                 "privacy_status": upload.privacy_status,
                 "made_for_kids": upload.self_declared_made_for_kids,
                 "external_video_id": upload.external_video_id,
+                "providers": providers,
+                "is_mock": is_mock,
+                "mock_reasons": mock_reasons,
+                "mock_badge_label": MOCK_BADGE_LABEL if is_mock else "",
                 "safety_flagged": safety_flagged,
                 "safety_reasons": safety_reasons,
                 "lesson_or_fact": script.lesson_or_fact if script else "",
@@ -86,12 +172,21 @@ def set_review_decision(
     decision: Literal["approved", "rejected"],
     notes: str = "",
 ) -> ReviewDecisionResult:
-    """Mark a video as approved or rejected before any YouTube upload can run."""
+    """Mark a video as approved or rejected; refuses approval on mock-made videos."""
     video = session.get(Video, video_id)
     if video is None:
         raise ValueError(f"Video id {video_id} not found.")
 
     upload = ensure_upload_record(session, video)
+    if decision == "approved":
+        providers = resolve_video_providers(session, video, upload)
+        mock_reasons = mock_provider_reasons(providers)
+        if mock_reasons:
+            raise MockVideoError(
+                f"Cannot approve video id {video_id} ('{video.title}'): {MOCK_BADGE_LABEL} "
+                f"({', '.join(mock_reasons)}). Mock-made videos cannot be approved or published."
+            )
+
     upload.review_status = decision
     meta = dict(upload.metadata_json or {})
     if notes:
@@ -105,4 +200,82 @@ def set_review_decision(
         title=video.title,
         review_status=decision,
         notes=notes,
+    )
+
+
+def find_mock_videos(
+    session: Session,
+) -> list[tuple[Video, dict[str, str], list[str]]]:
+    """Identify all mock-generated Video rows in the database cleanly without mutating rows."""
+    videos = session.scalars(select(Video).order_by(Video.id.asc())).all()
+    matches: list[tuple[Video, dict[str, str], list[str]]] = []
+    for video in videos:
+        upload = session.scalar(select(Upload).where(Upload.video_id == video.id))
+        providers = resolve_video_providers(session, video, upload)
+        reasons = mock_provider_reasons(providers)
+        if reasons:
+            matches.append((video, providers, reasons))
+    return matches
+
+
+def purge_mock_videos(
+    session: Session,
+    *,
+    dry_run: bool = False,
+) -> MockPurgeSummary:
+    """Delete all mock-made videos and dependent queue/render/script records from the DB."""
+    matches = find_mock_videos(session)
+    video_ids = [video.id for video, _p, _r in matches]
+    titles = [video.title for video, _p, _r in matches]
+    if dry_run or not video_ids:
+        return MockPurgeSummary(
+            dry_run=dry_run,
+            confirmed=not dry_run,
+            matched_count=len(video_ids),
+            deleted_video_ids=[] if dry_run else video_ids,
+            deleted_titles=[] if dry_run else titles,
+        )
+
+    candidate_script_ids = sorted({video.script_id for video, _p, _r in matches})
+    candidate_topic_ids: list[int] = []
+    for sid in candidate_script_ids:
+        script_row = session.get(Script, sid)
+        if script_row is not None and script_row.topic_id not in candidate_topic_ids:
+            candidate_topic_ids.append(script_row.topic_id)
+
+    session.execute(delete(Upload).where(Upload.video_id.in_(video_ids)))
+    session.execute(delete(RenderJob).where(RenderJob.video_id.in_(video_ids)))
+    session.execute(delete(Metric).where(Metric.video_id.in_(video_ids)))
+    session.execute(delete(ContentAttribute).where(ContentAttribute.video_id.in_(video_ids)))
+    session.execute(delete(SafetyResult).where(SafetyResult.video_id.in_(video_ids)))
+    session.execute(delete(Video).where(Video.id.in_(video_ids)))
+    session.flush()
+
+    orphan_script_ids = [
+        sid
+        for sid in candidate_script_ids
+        if session.scalar(select(Video.id).where(Video.script_id == sid)) is None
+    ]
+    if orphan_script_ids:
+        session.execute(
+            delete(SafetyResult).where(SafetyResult.script_id.in_(orphan_script_ids))
+        )
+        session.execute(delete(Script).where(Script.id.in_(orphan_script_ids)))
+        session.flush()
+
+    orphan_topic_ids = [
+        tid
+        for tid in candidate_topic_ids
+        if session.scalar(select(Script.id).where(Script.topic_id == tid)) is None
+    ]
+    if orphan_topic_ids:
+        session.execute(delete(Topic).where(Topic.id.in_(orphan_topic_ids)))
+
+    session.commit()
+    return MockPurgeSummary(
+        dry_run=False,
+        confirmed=True,
+        matched_count=len(video_ids),
+        deleted_video_ids=video_ids,
+        deleted_titles=titles,
     )

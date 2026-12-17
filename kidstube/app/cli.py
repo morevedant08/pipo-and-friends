@@ -14,13 +14,19 @@ from app.core.logging import setup_logging
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.pipeline.batch import run_batch_pipeline
 from app.pipeline.runner import run_mock_pipeline
+from app.providers.kokoro_tts import KokoroTTSProvider, run_kokoro_character_voice_check
 from app.publish.kaggle_fetch import (
     fetch_kaggle_batch,
     get_kaggle_kernel_status,
     push_kaggle_notebook,
 )
 from app.publish.publisher import publish_approved_videos
-from app.publish.review_queue import list_review_items, set_review_decision
+from app.publish.review_queue import (
+    find_mock_videos,
+    list_review_items,
+    purge_mock_videos,
+    set_review_decision,
+)
 from app.scripts.eval import format_eval_report, run_script_evaluation
 from app.scripts.generator import format_script_replay_report, replay_raw_script
 from app.visuals.assets import (
@@ -118,6 +124,22 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Publish a specific approved video ID (otherwise publishes all approved videos)",
+    )
+
+    purge_mock_cmd = sub.add_parser(
+        "purge-mock",
+        help="Delete mock-generated videos from the review queue and database (with confirmation)",
+    )
+    purge_mock_cmd.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip interactive confirmation prompt and delete matched mock videos",
+    )
+    purge_mock_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List mock videos that would be deleted without modifying the database",
     )
 
     serve = sub.add_parser("serve", help="Start the FastAPI server")
@@ -251,6 +273,21 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print structured JSON output instead of a formatted report",
     )
+
+    voice_check_cmd = sub.add_parser(
+        "voice-check",
+        help="Synthesize one test sentence per character voice using Kokoro and write WAVs + stats",
+    )
+    voice_check_cmd.add_argument(
+        "--out",
+        required=True,
+        help="Output directory for per-character WAV files and voice_check_report.json",
+    )
+    voice_check_cmd.add_argument(
+        "--language",
+        default=None,
+        help="Language code override (defaults to settings.channel.default_language)",
+    )
     return parser
 
 
@@ -358,6 +395,39 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(pub_summary.model_dump(), indent=2))
         return 0
 
+    if args.command == "purge-mock":
+        engine = create_db_engine(config.env.database_url)
+        init_db(engine)
+        SessionLocal = create_session_factory(engine)
+        with SessionLocal() as session:
+            matches = find_mock_videos(session)
+            if not matches:
+                print("No mock videos found in the review queue or database.")
+                return 0
+            print(f"Found {len(matches)} mock video(s):")
+            for video, providers, reasons in matches:
+                print(
+                    f"  - #{video.id} '{video.title}' "
+                    f"(providers={providers}, flags={reasons})"
+                )
+            if args.dry_run:
+                dry_summary = purge_mock_videos(session, dry_run=True)
+                print(json.dumps(dry_summary.model_dump(), indent=2))
+                return 0
+            if not args.yes:
+                try:
+                    answer = input(
+                        f"Delete {len(matches)} mock video(s) from queue and DB? [y/N]: "
+                    )
+                except EOFError:
+                    answer = ""
+                if answer.strip().lower() not in {"y", "yes"}:
+                    print("Aborted; no mock videos deleted.")
+                    return 1
+            purge_summary = purge_mock_videos(session, dry_run=False)
+        print(json.dumps(purge_summary.model_dump(), indent=2))
+        return 0
+
     if args.command == "serve":
         uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
         return 0
@@ -459,6 +529,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(status_summary.model_dump(), indent=2))
             return 0
+
+    if args.command == "voice-check":
+        lang = args.language or config.settings.channel.default_language
+        provider = KokoroTTSProvider(
+            model_id=config.settings.kaggle.tts_model_id,
+            languages=config.languages,
+        )
+        voice_report = run_kokoro_character_voice_check(
+            bible=config.character_bible,
+            languages=config.languages,
+            out_dir=Path(args.out),
+            language=lang,
+            provider=provider,
+        )
+        print(json.dumps(voice_report, indent=2))
+        return 0
 
     parser.print_help()
     return 1

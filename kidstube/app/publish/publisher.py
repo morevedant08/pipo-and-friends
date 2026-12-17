@@ -13,6 +13,12 @@ from app.core.logging import get_logger
 from app.db.models import Script, Upload, Video
 from app.providers.base import YouTubeProvider
 from app.providers.factory import build_providers
+from app.publish.review_queue import (
+    MOCK_BADGE_LABEL,
+    MockVideoError,
+    mock_provider_reasons,
+    resolve_video_providers,
+)
 from app.schemas.pipeline import PublishBatchSummary, UploadRequest
 
 logger = get_logger(__name__)
@@ -57,6 +63,16 @@ def publish_approved_videos(
             raise ValueError(
                 f"Video id {video_id} is not in the review queue. Run `review` first."
             )
+        video_row = session.get(Video, video_id)
+        if video_row is not None:
+            providers = resolve_video_providers(session, video_row, upload)
+            mock_reasons = mock_provider_reasons(providers)
+            if mock_reasons:
+                raise MockVideoError(
+                    f"Refusing to publish video id {video_id} ('{video_row.title}'): "
+                    f"{MOCK_BADGE_LABEL} ({', '.join(mock_reasons)}). "
+                    "Mock-made videos cannot be approved or published."
+                )
         if upload.review_status != "approved":
             raise ValueError(
                 f"Video id {video_id} has review_status='{upload.review_status}'. "
@@ -72,6 +88,18 @@ def publish_approved_videos(
                 .order_by(Upload.id.asc())
             ).all()
         )
+        for upload in targets:
+            video_row = session.get(Video, upload.video_id)
+            if video_row is None:
+                continue
+            providers = resolve_video_providers(session, video_row, upload)
+            mock_reasons = mock_provider_reasons(providers)
+            if mock_reasons:
+                raise MockVideoError(
+                    f"Refusing to publish video id {video_row.id} ('{video_row.title}'): "
+                    f"{MOCK_BADGE_LABEL} ({', '.join(mock_reasons)}). "
+                    "Run `kidstube purge-mock` to remove mock test videos."
+                )
 
     results: list[dict[str, Any]] = []
     published_count = 0

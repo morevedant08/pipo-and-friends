@@ -810,13 +810,15 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
         format_id="fun_fact",
     )
     outcome = generate_validated_script(topic=topic, config=test_config, llm_provider=hf_llm)
-    assert outcome.attempt_number == 2
+    assert outcome.attempt_number == 1
     assert outcome.too_short_expanded_count == 1
+    assert len(outcome.word_count_history) == 2
     assert len(seen_script_prompts) == 2
     assert "### Hard Creative & Safety Rules" in seen_script_prompts[0]
     assert seen_script_prompts[1].startswith("Here is your script (JSON):")
     assert "it needs at least 80" in seen_script_prompts[1]
     assert "Keep the story and title, add" in seen_script_prompts[1]
+    assert "each 8-12 spoken words" in seen_script_prompts[1]
     assert "### Hard Creative & Safety Rules" not in seen_script_prompts[1]
 
     # 2. Verify too-long script (>150 words) triggers shorten follow-up and eval stats report it
@@ -838,7 +840,7 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
     shorten_outcome = generate_validated_script(
         topic=topic, config=test_config, llm_provider=shorten_llm
     )
-    assert shorten_outcome.attempt_number == 2
+    assert shorten_outcome.attempt_number == 1
     assert shorten_outcome.too_long_shortened_count == 1
     assert "cut about" in str(shorten_llm.feedbacks[1])
 
@@ -1002,3 +1004,122 @@ def test_catchphrase_repeat_and_filler_rejected(test_config: ConfigBundle) -> No
     repeat_draft = parse_script_draft_json(json.dumps(repeat_payload))
     repeat_res = validate_script_draft(repeat_draft, topic=topic, config=test_config)
     assert any(err.startswith("[catchphrase_repeat]") for err in repeat_res.hard_errors)
+
+
+def test_two_expand_rounds_without_consuming_regen_attempts(
+    test_config: ConfigBundle,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    # 1. Start at ~42 words -> expand round 1 reaches ~58 words -> expand round 2 reaches ~90 words
+    short_scenes = [
+        {
+            "speaker": "pipo",
+            "line": "Pipo spots tall red blocks sitting by the oak tree.",
+            "caption": "Red blocks ahead!",
+            "emotion": "curious",
+            "location": "garden",
+        },
+        {
+            "speaker": "grumpo",
+            "line": "Grumpo hugs every shiny block tightly inside both arms.",
+            "caption": "Grumpo guards blocks!",
+            "emotion": "naughty_grin",
+            "location": "garden",
+        },
+        {
+            "speaker": "bobo",
+            "line": "Bobo points kindly toward the wide grassy picnic rug.",
+            "caption": "Soft picnic rug!",
+            "emotion": "happy",
+            "location": "garden",
+        },
+        {
+            "speaker": "luna",
+            "line": "Luna whispers gently that shared towers grow super tall.",
+            "caption": "Shared towers grow!",
+            "emotion": "talking",
+            "location": "garden",
+        },
+        {
+            "speaker": "pipo",
+            "line": "Friends stack yellow triangles softly right on top now.",
+            "caption": "Stacking yellow bricks!",
+            "emotion": "happy",
+            "location": "garden",
+        },
+        {
+            "speaker": "grumpo",
+            "line": "Whoa, our colorful bridge stayed balanced in sunny breezes!",
+            "caption": "Balanced bright bridge!",
+            "emotion": "surprised",
+            "location": "garden",
+        },
+        {
+            "speaker": "bobo",
+            "line": "Bobo places green arches near the happy flower gate.",
+            "caption": "Green arches placed!",
+            "emotion": "walking",
+            "location": "garden",
+        },
+        {
+            "speaker": "luna",
+            "line": "Luna cheers as sparkling banners wave above the castle.",
+            "caption": "Castle banners wave!",
+            "emotion": "happy",
+            "location": "garden",
+        },
+        {
+            "speaker": "grumpo",
+            "line": "Everyone laughs loudly because building together feels truly awesome.",
+            "caption": "Building together rules!",
+            "emotion": "happy",
+            "location": "garden",
+        },
+    ]
+    base = _valid_story_raw_dict()
+    base["format_id"] = "moral_mini_story"
+    base["hook"] = "Look at Grumpo guarding every block!"
+
+    p_42 = json.loads(json.dumps(base))
+    p_42["scenes"] = short_scenes[:4]
+    p_58 = json.loads(json.dumps(base))
+    p_58["scenes"] = short_scenes[:6]
+    p_full = json.loads(json.dumps(base))
+    p_full["scenes"] = short_scenes[:9]
+
+    llm = _RawFakeLLM([json.dumps(p_42), json.dumps(p_58), json.dumps(p_full)])
+    topic = TopicCandidate(
+        topic_key="two_expand_pass",
+        title="Grumpo Shares",
+        theme="Sharing blocks together",
+        format_id="moral_mini_story",
+    )
+    outcome = generate_validated_script(topic=topic, config=test_config, llm_provider=llm)
+    assert outcome.attempt_number == 1  # expand rounds never consume the 3 regen attempts
+    assert outcome.too_short_expanded_count == 2
+    assert len(outcome.word_count_history) == 3
+    assert outcome.word_count_history[0] < 75
+    assert outcome.word_count_history[1] < 75
+    assert outcome.word_count_history[2] >= 75
+    # Verify explicit scene count + word length guidance asked in expand follow-ups
+    assert "each 8-12 spoken words" in str(llm.feedbacks[1])
+    assert "each 8-12 spoken words" in str(llm.feedbacks[2])
+    assert any("word count" in rec.message.lower() for rec in caplog.records)
+
+    # 2. If 2 expand rounds stay too short, regeneration attempts 2 and 3 still run cleanly!
+    fallback_llm = _RawFakeLLM(
+        [
+            json.dumps(p_42),  # regen attempt 1 -> expand 1
+            json.dumps(p_58),  # expand 1 -> expand 2
+            json.dumps(p_58),  # expand 2 -> exhausted -> regen attempt 2
+            "{invalid json",  # regen attempt 2 fails parse -> regen attempt 3
+            json.dumps(p_full),  # regen attempt 3 succeeds!
+        ]
+    )
+    outcome2 = generate_validated_script(
+        topic=topic, config=test_config, llm_provider=fallback_llm
+    )
+    assert outcome2.attempt_number == 3
+    assert outcome2.too_short_expanded_count == 2
+    assert len(outcome2.word_count_history) == 4

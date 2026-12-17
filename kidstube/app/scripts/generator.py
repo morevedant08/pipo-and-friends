@@ -35,6 +35,7 @@ logger = get_logger(__name__)
 
 _FAILURE_MAX_CHARS = 4000
 _FAILURE_PREVIEW_CHARS = 300
+MAX_LENGTH_ADJUST_ROUNDS = 2
 
 
 def _sanitize_topic_slug(topic_key: str) -> str:
@@ -45,7 +46,7 @@ def _sanitize_topic_slug(topic_key: str) -> str:
 def _save_failure_artifact(
     failure_dir: Path | None,
     topic_key: str,
-    attempt: int,
+    attempt: int | str,
     stage: str,
     raw_text: str,
     reason: str,
@@ -66,7 +67,8 @@ def _save_failure_artifact(
             prompt_file.write_text(redact_secrets(prompt_text)[:200], encoding="utf-8")
         prompt_path_str = str(prompt_file)
 
-    file_path = failure_dir / f"{_sanitize_topic_slug(topic_key)}_attempt{attempt}.txt"
+    attempt_tag = f"attempt{attempt}" if isinstance(attempt, int) else str(attempt)
+    file_path = failure_dir / f"{_sanitize_topic_slug(topic_key)}_{attempt_tag}.txt"
     file_path.write_text(sanitized, encoding="utf-8")
     artifact = {
         "attempt": str(attempt),
@@ -91,6 +93,7 @@ class ScriptRejectedError(RuntimeError):
         primary_reason: str,
         reason_category: str,
         failure_artifacts: Sequence[dict[str, str]] = (),
+        word_count_history: Sequence[int] = (),
     ) -> None:
         self.topic = topic
         self.attempts = attempts
@@ -98,6 +101,7 @@ class ScriptRejectedError(RuntimeError):
         self.primary_reason = primary_reason
         self.reason_category = reason_category
         self.failure_artifacts = list(failure_artifacts)
+        self.word_count_history = list(word_count_history)
         super().__init__(
             f"Topic '{topic.topic_key}' rejected after {attempts} attempt(s): {primary_reason}"
         )
@@ -116,6 +120,7 @@ class ScriptGenerationOutcome:
     failure_artifacts: list[dict[str, str]] = field(default_factory=list)
     too_short_expanded_count: int = 0
     too_long_shortened_count: int = 0
+    word_count_history: list[int] = field(default_factory=list)
 
 
 def validate_basic_script_invariants(draft: ScriptDraft, config: ConfigBundle) -> list[str]:
@@ -209,16 +214,16 @@ def _build_length_followup_prompt(
     current_words = draft.spoken_word_count
     compact_json = _compact_draft_json_for_followup(draft)
     if current_words < min_words:
-        target_words = max(100, min_words + 15)
-        deficit = max(16, target_words - current_words)
-        max_add = max(2, 15 - len(draft.scenes))
-        add_scenes = max(2, min(max_add, (deficit + 8) // 9))
+        target_words = max(105, min_words + 25)
+        deficit = max(20, target_words - current_words)
+        max_add = max(1, 16 - len(draft.scenes))
+        add_scenes = max(2, min(max_add, (deficit + 9) // 10))
         msg = (
             f"Here is your script (JSON):\n{compact_json}\n\n"
             f"It has {current_words} spoken words; it needs at least 80 "
             f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
-            f"Keep the story and title, add {add_scenes} more scenes/lines before the lesson "
-            "(6 to 12 spoken words per scene line), and return the full JSON."
+            f"Keep the story and title, add {add_scenes} more scenes before the lesson, "
+            "each 8-12 spoken words (new story beats, no filler), and return the full JSON."
         )
         return "expand", msg
 
@@ -241,7 +246,7 @@ def generate_validated_script(
     run_safety: bool = True,
     failure_dir: Path | None = None,
 ) -> ScriptGenerationOutcome:
-    """Generate, validate, variety-check, and safety-check a script with up to max retries."""
+    """Generate, validate, and safety-check a script with retries and expand budget."""
     format_cfg = config.formats.get_format(topic.format_id)
     max_attempts = max(1, config.settings.safety.max_script_retries)
     min_words = config.settings.audience.min_spoken_words
@@ -261,20 +266,37 @@ def generate_validated_script(
 
     feedback: str | None = None
     followup_prompt: str | None = None
+    active_adjust_kind: str | None = None
+    active_adjust_round = 0
+    prev_words_before_adjust: int | None = None
     attempt_errors: list[str] = []
     last_errors: list[str] = []
     failure_artifacts: list[dict[str, str]] = []
+    word_count_history: list[int] = []
     too_short_expanded_count = 0
     too_long_shortened_count = 0
+    expand_rounds_used = 0
+    shorten_rounds_used = 0
+    regen_attempt = 1
 
-    for attempt in range(1, max_attempts + 1):
+    while regen_attempt <= max_attempts:
         attempt_meta = dict(topic_for_prompt.metadata or {})
         if followup_prompt:
             attempt_meta["_followup_prompt"] = followup_prompt
         else:
             attempt_meta.pop("_followup_prompt", None)
         current_topic = topic_for_prompt.model_copy(update={"metadata": attempt_meta})
+        round_kind = active_adjust_kind
+        round_index = active_adjust_round
         followup_prompt = None
+        active_adjust_kind = None
+        active_adjust_round = 0
+
+        artifact_attempt_tag: int | str = (
+            f"attempt{regen_attempt}_{round_kind}{round_index}"
+            if round_kind is not None
+            else regen_attempt
+        )
 
         try:
             draft, prompt_used = llm_provider.generate_script(
@@ -319,7 +341,7 @@ def generate_validated_script(
             artifact, preview = _save_failure_artifact(
                 failure_dir=failure_dir,
                 topic_key=topic.topic_key,
-                attempt=attempt,
+                attempt=artifact_attempt_tag,
                 stage=tag,
                 raw_text=raw_output,
                 reason=err,
@@ -328,11 +350,12 @@ def generate_validated_script(
             if artifact is not None:
                 failure_artifacts.append(artifact)
             logger.warning(
-                "Script generation parse failure (topic=%s, attempt=%d/%d, artifact=%s): "
+                "Script generation parse failure (topic=%s, attempt=%d/%d, round=%s, artifact=%s): "
                 "%s | preview=%r",
                 topic.topic_key,
-                attempt,
+                regen_attempt,
                 max_attempts,
+                f"{round_kind}_{round_index}" if round_kind else "regen",
                 artifact["path"] if artifact else "none",
                 err,
                 preview,
@@ -347,8 +370,28 @@ def generate_validated_script(
                 else [err]
             )
             last_errors = [err]
-            feedback = _format_retry_feedback(retry_items, attempt, config=config)
+            feedback = _format_retry_feedback(retry_items, regen_attempt, config=config)
+            regen_attempt += 1
             continue
+
+        words = draft.spoken_word_count
+        word_count_history.append(words)
+        if round_kind is not None:
+            logger.info(
+                "Script %s round %d/%d word count (topic=%s): %s -> %d spoken words "
+                "(target %d-%d, regen_attempt=%d/%d)",
+                round_kind,
+                round_index,
+                MAX_LENGTH_ADJUST_ROUNDS,
+                topic.topic_key,
+                prev_words_before_adjust if prev_words_before_adjust is not None else "?",
+                words,
+                min_words,
+                max_words,
+                regen_attempt,
+                max_attempts,
+            )
+        prev_words_before_adjust = None
 
         validation = validate_script_draft(
             draft=draft,
@@ -365,7 +408,7 @@ def generate_validated_script(
             artifact, preview = _save_failure_artifact(
                 failure_dir=failure_dir,
                 topic_key=topic.topic_key,
-                attempt=attempt,
+                attempt=artifact_attempt_tag,
                 stage="validation",
                 raw_text=raw_output,
                 reason=primary_val_err,
@@ -374,10 +417,13 @@ def generate_validated_script(
             if artifact is not None:
                 failure_artifacts.append(artifact)
             logger.warning(
-                "Script validation failed (topic=%s, attempt=%d/%d, artifact=%s): %s | preview=%r",
+                "Script validation failed (topic=%s, attempt=%d/%d, round=%s, words=%d, "
+                "artifact=%s): %s | preview=%r",
                 topic.topic_key,
-                attempt,
+                regen_attempt,
                 max_attempts,
+                f"{round_kind}_{round_index}" if round_kind else "regen",
+                words,
                 artifact["path"] if artifact else "none",
                 validation.hard_errors,
                 preview,
@@ -386,33 +432,56 @@ def generate_validated_script(
             last_errors = list(validation.hard_errors)
 
             error_categories = {extract_reason_category(e) for e in validation.hard_errors}
-            words = draft.spoken_word_count
-            if error_categories == {"word_count"} and (
-                (25 <= words < min_words) or (words > max_words)
-            ):
+            can_expand = (
+                error_categories == {"word_count"}
+                and 25 <= words < min_words
+                and expand_rounds_used < MAX_LENGTH_ADJUST_ROUNDS
+            )
+            can_shorten = (
+                error_categories == {"word_count"}
+                and words > max_words
+                and shorten_rounds_used < MAX_LENGTH_ADJUST_ROUNDS
+            )
+            if can_expand or can_shorten:
                 kind, length_msg = _build_length_followup_prompt(
                     draft, min_words=min_words, max_words=max_words
                 )
                 if kind == "expand":
+                    expand_rounds_used += 1
                     too_short_expanded_count += 1
+                    active_adjust_round = expand_rounds_used
                     logger.info(
-                        "Sending in-place expand follow-up (topic=%s, attempt=%d, words=%d)",
+                        "Sending in-place expand round %d/%d "
+                        "(not counting against attempt %d/%d; topic=%s, words=%d)",
+                        expand_rounds_used,
+                        MAX_LENGTH_ADJUST_ROUNDS,
+                        regen_attempt,
+                        max_attempts,
                         topic.topic_key,
-                        attempt,
                         words,
                     )
                 else:
+                    shorten_rounds_used += 1
                     too_long_shortened_count += 1
+                    active_adjust_round = shorten_rounds_used
                     logger.info(
-                        "Sending in-place shorten follow-up (topic=%s, attempt=%d, words=%d)",
+                        "Sending in-place shorten round %d/%d "
+                        "(not counting against attempt %d/%d; topic=%s, words=%d)",
+                        shorten_rounds_used,
+                        MAX_LENGTH_ADJUST_ROUNDS,
+                        regen_attempt,
+                        max_attempts,
                         topic.topic_key,
-                        attempt,
                         words,
                     )
+                active_adjust_kind = kind
+                prev_words_before_adjust = words
                 followup_prompt = length_msg
                 feedback = length_msg
-            else:
-                feedback = _format_retry_feedback(last_errors, attempt, config=config)
+                continue
+
+            feedback = _format_retry_feedback(last_errors, regen_attempt, config=config)
+            regen_attempt += 1
             continue
 
         # Assign render-only layout defaults deterministically in code after story validation.
@@ -434,7 +503,7 @@ def generate_validated_script(
                 artifact, preview = _save_failure_artifact(
                     failure_dir=failure_dir,
                     topic_key=topic.topic_key,
-                    attempt=attempt,
+                    attempt=artifact_attempt_tag,
                     stage="safety",
                     raw_text=raw_output,
                     reason=primary_safety_err,
@@ -446,7 +515,7 @@ def generate_validated_script(
                     "Script safety rejected (topic=%s, attempt=%d/%d, artifact=%s): "
                     "%s | preview=%r",
                     topic.topic_key,
-                    attempt,
+                    regen_attempt,
                     max_attempts,
                     artifact["path"] if artifact else "none",
                     safety.reasons,
@@ -454,7 +523,8 @@ def generate_validated_script(
                 )
                 attempt_errors.extend(safety.reasons)
                 last_errors = list(safety.reasons)
-                feedback = _format_retry_feedback(last_errors, attempt, config=config)
+                feedback = _format_retry_feedback(last_errors, regen_attempt, config=config)
+                regen_attempt += 1
                 continue
         else:
             safety = SafetyCheckResult(
@@ -465,9 +535,12 @@ def generate_validated_script(
             )
 
         logger.info(
-            "Script validated on attempt %d/%d: '%s' (%d words, sim=%.2f, flagged=%s)",
-            attempt,
+            "Script validated on attempt %d/%d (expand_rounds=%d, word_counts=%s): "
+            "'%s' (%d words, sim=%.2f, flagged=%s)",
+            regen_attempt,
             max_attempts,
+            too_short_expanded_count,
+            word_count_history,
             draft.title,
             draft.spoken_word_count,
             validation.max_similarity,
@@ -476,13 +549,14 @@ def generate_validated_script(
         return ScriptGenerationOutcome(
             draft=draft,
             prompt_used=prompt_used,
-            attempt_number=attempt,
+            attempt_number=regen_attempt,
             validation=validation,
             safety=safety,
             attempt_errors=attempt_errors,
             failure_artifacts=failure_artifacts,
             too_short_expanded_count=too_short_expanded_count,
             too_long_shortened_count=too_long_shortened_count,
+            word_count_history=word_count_history,
         )
 
     primary = last_errors[0] if last_errors else "[rejected] Script failed after max attempts."
@@ -493,6 +567,7 @@ def generate_validated_script(
         primary_reason=primary,
         reason_category=extract_reason_category(primary),
         failure_artifacts=failure_artifacts,
+        word_count_history=word_count_history,
     )
 
 

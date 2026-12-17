@@ -196,7 +196,11 @@ class RenderSettings(BaseModel):
     title_card_sec: float = 2.0
     outro_card_sec: float = 2.0
     caption_max_words_per_chunk: int = 4
-    bgm_volume_db: float = -18.0
+    bgm_volume_db: float = -20.0
+    bgm_target_below_voice_db: float | None = 20.0
+    min_voice_over_bgm_db: float = 6.0
+    enable_bgm_ducking: bool = True
+    target_audio_sample_rate: int = 24000
     video_codec: str = "libx264"
     audio_codec: str = "aac"
     crf: int = 21

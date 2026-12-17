@@ -30,7 +30,7 @@ from typing import Any
 os.environ["HF_HUB_DISABLE_XET"] = "1"
 
 # Explicit three-mode Kaggle workflow:
-#   MODE=check  -> installs + preflight (GPU, versions, imports, 1-sentence Kokoro smoke test) only
+#   MODE=check  -> installs + preflight + per-character Kokoro WAV check (no LLM/FLUX)
 #   MODE=assets -> generates pending character cutouts + backgrounds into /kaggle/working
 #   MODE=batch  -> validates approved assets exist, then renders N Shorts into /kaggle/working
 MODE = os.environ.get("KIDSTUBE_MODE", os.environ.get("MODE", "batch")).strip().lower()
@@ -61,6 +61,7 @@ def resolve_scratch_root() -> Path:
 
 
 WORKING_ROOT = Path("/kaggle/working")
+CHECK_OUT_DIR = WORKING_ROOT / "kidstube_check"
 ASSETS_OUT_DIR = WORKING_ROOT / "kidstube_assets"
 BATCH_OUT_DIR = WORKING_ROOT / "kidstube_batch"
 
@@ -949,7 +950,15 @@ all_model_targets = {
 }
 
 if MODE == "check":
-    print("MODE=check: skipping large LLM / FLUX model downloads.")
+    print("MODE=check: skipping large LLM / FLUX model downloads (downloading Kokoro-82M only).")
+    if not USE_MOCK_PROVIDERS:
+        download_model_with_checks(
+            label="tts_kokoro",
+            repo_id=TTS_MODEL_ID,
+            target_path=MODELS_DIR / "tts_kokoro",
+            cache_dir=HF_HOME_DIR / "hub",
+            token=hf_token,
+        )
 elif not USE_MOCK_PROVIDERS:
     selected_keys = (
         ["image_flux2_klein_4b"] if MODE == "assets" else ["llm_4bit", "tts_kokoro"]
@@ -966,35 +975,40 @@ elif not USE_MOCK_PROVIDERS:
         )
 
 # %% [markdown]
-# ## 4. Execute `MODE=assets` or `MODE=batch` (outputs only in `/kaggle/working`)
+# ## 4. Execute `MODE=check`, `MODE=assets`, or `MODE=batch` (outputs only in `/kaggle/working`)
 
 # %%
+env = os.environ.copy()
+env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
+env["HF_HOME"] = str(HF_HOME_DIR)
+env["HUGGINGFACE_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
+env["HF_HUB_DISABLE_XET"] = "1"
+if hf_token:
+    env["HF_TOKEN"] = hf_token
+
+base_cli = [sys.executable, "-m", "app.cli"]
+if not USE_MOCK_PROVIDERS:
+    base_cli.extend(["--settings", "config/settings.kaggle.yaml"])
+
 if MODE == "check":
-    active_out: Path | None = None
-    print("MODE=check complete: environment & Kokoro synthesis verified; exiting cleanly.")
-else:
-    env = os.environ.copy()
-    env["KIDSTUBE_MODELS_DIR"] = str(MODELS_DIR)
-    env["HF_HOME"] = str(HF_HOME_DIR)
-    env["HUGGINGFACE_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
-    env["HF_HUB_DISABLE_XET"] = "1"
-    if hf_token:
-        env["HF_TOKEN"] = hf_token
-
-    base_cli = [sys.executable, "-m", "app.cli"]
-    if not USE_MOCK_PROVIDERS:
-        base_cli.extend(["--settings", "config/settings.kaggle.yaml"])
-
-    if MODE == "assets":
-        ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
-        assets_cmd = [*base_cli, "build-assets", "--only-missing", "--out", str(ASSETS_OUT_DIR)]
-        run_cmd(assets_cmd, cwd=PROJECT_DIR, env=env)
-        active_out = ASSETS_OUT_DIR
+    if USE_MOCK_PROVIDERS:
+        active_out: Path | None = None
+        print("MODE=check complete (mock mode skipped Kokoro voice WAV generation).")
     else:
-        BATCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
-        batch_cmd = [*base_cli, "batch", "--n", str(BATCH_N), "--out", str(BATCH_OUT_DIR)]
-        run_cmd(batch_cmd, cwd=PROJECT_DIR, env=env)
-        active_out = BATCH_OUT_DIR
+        CHECK_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        check_cmd = [*base_cli, "voice-check", "--out", str(CHECK_OUT_DIR)]
+        run_cmd(check_cmd, cwd=PROJECT_DIR, env=env)
+        active_out = CHECK_OUT_DIR
+elif MODE == "assets":
+    ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    assets_cmd = [*base_cli, "build-assets", "--only-missing", "--out", str(ASSETS_OUT_DIR)]
+    run_cmd(assets_cmd, cwd=PROJECT_DIR, env=env)
+    active_out = ASSETS_OUT_DIR
+else:
+    BATCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    batch_cmd = [*base_cli, "batch", "--n", str(BATCH_N), "--out", str(BATCH_OUT_DIR)]
+    run_cmd(batch_cmd, cwd=PROJECT_DIR, env=env)
+    active_out = BATCH_OUT_DIR
 
 # %%
 if active_out is not None:

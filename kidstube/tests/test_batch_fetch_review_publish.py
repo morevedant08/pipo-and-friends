@@ -29,16 +29,14 @@ from app.schemas.pipeline import BatchVideoMetadata, UploadRequest, UploadResult
 
 
 class _FakeKaggleClient:
-    """Test double simulating `kaggle kernels output` by copying a local batch folder."""
+    """Test double simulating `kaggle kernels output` by copying a batch directory tree."""
 
     def __init__(self, source_dir: Path) -> None:
         self._source_dir = source_dir
 
     def download_outputs(self, kernel_slug: str, dest_dir: Path) -> None:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        for path in self._source_dir.iterdir():
-            if path.is_file():
-                shutil.copy2(path, dest_dir / path.name)
+        shutil.copytree(self._source_dir, dest_dir, dirs_exist_ok=True)
 
 
 class _RecordingYouTubeProvider(YouTubeProvider):
@@ -139,12 +137,43 @@ def test_resumable_batch_writes_mp4_metadata_and_resumes(
 def test_fetch_review_ui_and_publish_guardrails(
     tiny_test_config: ConfigBundle, db_session: Session, tmp_path: Path
 ) -> None:
-    # Produce a 2-video batch in a separate source folder (simulating Kaggle outputs)
+    # Produce a 1-video mock batch + a simulated real-provider metadata item in kaggle_working
     kaggle_out = tmp_path / "kaggle_working"
     batch_res = run_batch_pipeline(
-        config=tiny_test_config, session=db_session, n=2, out_dir=kaggle_out
+        config=tiny_test_config, session=db_session, n=1, out_dir=kaggle_out
     )
-    assert len(batch_res.items) == 2
+    assert len(batch_res.items) == 1
+    mock_stem = Path(batch_res.items[0].video_path).stem
+    assert (kaggle_out / "audio_debug" / mock_stem / "voice.wav").exists()
+    assert (kaggle_out / "audio_debug" / mock_stem / "bgm.wav").exists()
+    assert (kaggle_out / "audio_debug" / mock_stem / "audio_report.json").exists()
+
+    # Add a second item tagged with real production providers to test approve + publish flow
+    real_mp4 = kaggle_out / "video_002_real_run_001.mp4"
+    real_thumb = kaggle_out / "video_002_real_run_001_thumb.png"
+    shutil.copy2(batch_res.items[0].video_path, real_mp4)
+    shutil.copy2(batch_res.items[0].thumbnail_path, real_thumb)
+    real_meta = BatchVideoMetadata.model_validate_json(
+        Path(batch_res.items[0].metadata_path).read_text(encoding="utf-8")
+    ).model_copy(
+        update={
+            "batch_index": 1,
+            "run_id": "real_run_001",
+            "topic_key": "real_topic_001",
+            "video_filename": real_mp4.name,
+            "thumbnail_filename": real_thumb.name,
+            "providers": {
+                "llm": "local_hf_4bit",
+                "tts": "kokoro",
+                "image": "flux2_klein",
+                "render": "ffmpeg",
+                "youtube": "mock",
+            },
+        }
+    )
+    (kaggle_out / "video_002_real_run_001.json").write_text(
+        real_meta.model_dump_json(indent=2), encoding="utf-8"
+    )
 
     # Use a fresh Mac database to simulate fetching Kaggle artifacts onto the Mac
     mac_db_path = tmp_path / "mac_review.db"
@@ -169,43 +198,53 @@ def test_fetch_review_ui_and_publish_guardrails(
             client=_FakeKaggleClient(kaggle_out),
         )
         assert fetched.imported_count == 2
-        assert len(fetched.imported_video_ids) == 2
+        assert fetched.audio_debug_count == 1
+        assert (fetch_dest / "audio_debug" / mock_stem / "voice.wav").exists()
 
-        # Unapproved videos cannot be published
-        v1_id, v2_id = fetched.imported_video_ids
+        queue = list_review_items(mac_session, status_filter="pending_review")
+        assert len(queue) == 2
+        mock_item = next(item for item in queue if item["is_mock"])
+        real_item = next(item for item in queue if not item["is_mock"])
+        v_mock_id = int(mock_item["video_id"])
+        v_real_id = int(real_item["video_id"])
+
+        # Mock-made video refuses approval & publish; unapproved real video refuses publish
+        with pytest.raises(ValueError, match="MOCK - test audio/art"):
+            set_review_decision(mac_session, v_mock_id, "approved")
+        with pytest.raises(ValueError, match="MOCK - test audio/art"):
+            publish_approved_videos(config=mac_cfg, session=mac_session, video_id=v_mock_id)
         with pytest.raises(ValueError, match="Only approved videos"):
-            publish_approved_videos(config=mac_cfg, session=mac_session, video_id=v1_id)
+            publish_approved_videos(config=mac_cfg, session=mac_session, video_id=v_real_id)
 
         empty_pub = publish_approved_videos(config=mac_cfg, session=mac_session)
         assert empty_pub.attempted_count == 0
 
-        # Review queue listing & CLI-level decision
-        queue = list_review_items(mac_session, status_filter="pending_review")
-        assert len(queue) == 2
-        reject_res = set_review_decision(mac_session, v2_id, "rejected", notes="Test reject")
-        assert reject_res.review_status == "rejected"
-
-    # Approve v1 via the FastAPI Review UI endpoints
+    # Approve v_real via FastAPI Review UI endpoints & confirm mock refusal returns HTTP 400
     app = create_app(config=mac_cfg)
     with TestClient(app) as client:
         html_resp = client.get("/review")
         assert html_resp.status_code == 200
         assert "Pipo &amp; Friends" in html_resp.text
+        assert "MOCK - test audio/art" in html_resp.text
 
         items_resp = client.get("/review/items")
         assert items_resp.status_code == 200
         assert len(items_resp.json()) == 2
 
-        video_resp = client.get(f"/review/media/{v1_id}/video")
+        bad_approve = client.post(f"/review/{v_mock_id}/approve", json={"notes": "Nope"})
+        assert bad_approve.status_code == 400
+        assert "MOCK - test audio/art" in bad_approve.json()["detail"]
+
+        video_resp = client.get(f"/review/media/{v_real_id}/video")
         assert video_resp.status_code == 200
-        thumb_resp = client.get(f"/review/media/{v1_id}/thumb")
+        thumb_resp = client.get(f"/review/media/{v_real_id}/thumb")
         assert thumb_resp.status_code == 200
 
-        approve_resp = client.post(f"/review/{v1_id}/approve", json={"notes": "Looks great"})
+        approve_resp = client.post(f"/review/{v_real_id}/approve", json={"notes": "Looks great"})
         assert approve_resp.status_code == 200
         assert approve_resp.json()["review_status"] == "approved"
 
-    # Publish approved videos -> only v1 uploads, strictly Private + Made for Kids
+    # Publish approved videos -> only v_real uploads, strictly Private + Made for Kids
     recorder = _RecordingYouTubeProvider()
     with MacSession() as mac_session:
         pub_summary = publish_approved_videos(
@@ -218,9 +257,9 @@ def test_fetch_review_ui_and_publish_guardrails(
         assert req.privacy_status == "private"
         assert req.self_declared_made_for_kids is True
 
-        v1_upload = mac_session.scalar(select(Upload).where(Upload.video_id == v1_id))
-        assert v1_upload is not None
-        assert v1_upload.external_video_id == "yt_1"
+        v_real_upload = mac_session.scalar(select(Upload).where(Upload.video_id == v_real_id))
+        assert v_real_upload is not None
+        assert v_real_upload.external_video_id == "yt_1"
 
     mac_engine.dispose()
 

@@ -72,7 +72,7 @@ render:
   title_card_sec: 2.0
   outro_card_sec: 2.0
   caption_max_words_per_chunk: 4
-  bgm_volume_db: -18.0
+  bgm_volume_db: -20.0
   video_codec: "libx264"
   audio_codec: "aac"
   crf: 21
