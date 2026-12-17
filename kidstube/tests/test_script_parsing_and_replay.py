@@ -1146,3 +1146,32 @@ def test_two_expand_rounds_without_consuming_regen_attempts(
     assert outcome2.attempt_number == 3
     assert outcome2.too_short_expanded_count == 2
     assert len(outcome2.word_count_history) == 4
+
+
+def test_real_kaggle_llm_emotion_adjectives_map_cleanly(test_config: ConfigBundle) -> None:
+    payload = _valid_story_raw_dict()
+    adjectives = ["defensive", "enthusiastic", "agreeable", "thoughtful"]
+    for idx, emo in enumerate(adjectives):
+        payload["scenes"][idx]["emotion"] = emo
+        payload["scenes"][idx]["location"] = "art_room" if idx % 2 == 0 else "starry_night_sky"
+
+    parsed = parse_script_draft_json(
+        json.dumps(payload),
+        bible=test_config.character_bible,
+        assets=test_config.assets,
+    )
+    mapped_emotions = [sc.emotion for sc in parsed.scenes]
+    assert mapped_emotions == ["naughty_grin", "happy", "happy", "talking"]
+    assert parsed.scenes[0].location == "playroom"
+    assert parsed.scenes[1].location == "night_sky"
+
+    payload["scenes"][0]["emotion"] = "knowledgeable"
+    payload["scenes"][1]["emotion"] = "awed"
+    parsed2 = parse_script_draft_json(
+        json.dumps(payload),
+        bible=test_config.character_bible,
+        assets=test_config.assets,
+    )
+    assert parsed2.scenes[0].emotion == "talking"
+    assert parsed2.scenes[1].emotion == "surprised"
+

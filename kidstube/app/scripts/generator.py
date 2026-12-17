@@ -223,7 +223,9 @@ def _build_length_followup_prompt(
             f"It has {current_words} spoken words; it needs at least 80 "
             f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
             f"Keep the story and title, add {add_scenes} more scenes before the lesson, "
-            "each 8-12 spoken words (new story beats, no filler), and return the full JSON."
+            "each 8-12 spoken words (new story beats, no filler), and make sure every scene "
+            "line is 7-11 spoken words. Use ONLY allowed emotion IDs "
+            "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
         )
         return "expand", msg
 
@@ -233,7 +235,8 @@ def _build_length_followup_prompt(
         f"It has {current_words} spoken words; the maximum is {max_words} "
         f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
         f"Keep the story and title, trim or combine scenes/lines before the lesson to cut "
-        f"about {excess_words} words, and return the full JSON."
+        f"about {excess_words} words, use ONLY allowed emotion IDs "
+        "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
     )
     return "shorten", msg
 
