@@ -211,19 +211,40 @@ def _build_length_followup_prompt(
     min_words: int,
     max_words: int,
 ) -> tuple[str, str]:
-    """Build expand (`between 25 and min-1`) or shorten (`> max`) prompt preserving story."""
+    """Build expand (`between 25 and min-1` or `<8` scenes) or shorten (`> max`) prompt."""
     current_words = draft.spoken_word_count
+    n_scenes = len(draft.scenes)
     compact_json = _compact_draft_json_for_followup(draft)
     ideal_mid = max(min_words + 6, min(max_words - 6, 82))
-    if current_words < min_words:
+    if current_words < min_words or n_scenes < 8:
         deficit = max(12, ideal_mid - current_words)
-        max_add = max(1, 12 - len(draft.scenes))
-        add_scenes = max(1, min(max_add, (deficit + 6) // 7))
+        avg_words = current_words / max(1, n_scenes)
+        if n_scenes >= 8:
+            max_add = max(0, 10 - n_scenes)
+            msg = (
+                f"Here is your script (JSON):\n{compact_json}\n\n"
+                f"It has {n_scenes} scenes and only {current_words} spoken words "
+                f"(average {avg_words:.1f} words/scene); target 72-94 spoken words "
+                f"(allowed range {min_words}-{max_words}). Keep 8-10 scenes TOTAL "
+                f"(add at most {max_add} scenes; do NOT exceed 10 scenes!) "
+                "and keep Scene 1 <=8 words. "
+                "Expand each short Scenes 2+ line to 8-10 words of spoken dialogue "
+                "(2 crisp short sentences per scene, never 4-word descriptions!) "
+                "with a clear problem, funny moment, and repeatable kid say-along line. "
+                "Use ONLY allowed emotion IDs "
+                "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
+            )
+            return "expand", msg
+
+        max_add = max(1, 10 - n_scenes)
+        add_scenes = max(1, min(max_add, max(8 - n_scenes, (deficit + 8) // 9)))
         msg = (
             f"Here is your script (JSON):\n{compact_json}\n\n"
-            f"It has {current_words} spoken words; target 70-95 spoken words "
-            f"(allowed range {min_words}-{max_words}). Keep the story, short <=8-word hook, "
-            f"and title; add {add_scenes} short scenes (6-9 words each) before the ending "
+            f"It has {current_words} spoken words across {n_scenes} scenes; "
+            f"target 72-94 spoken words (allowed range {min_words}-{max_words}, "
+            "9-10 scenes total). Keep the story, short <=8-word hook/Scene 1, and title; "
+            f"add {add_scenes} short scenes (6-9 words each) and rewrite any "
+            "short 3-5 word lines to 8-10 words of spoken dialogue before the ending, "
             "with a clear problem, funny moment, and repeatable kid say-along line. "
             "Use ONLY allowed emotion IDs "
             "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
@@ -234,7 +255,7 @@ def _build_length_followup_prompt(
     msg = (
         f"Here is your script (JSON):\n{compact_json}\n\n"
         f"It has {current_words} spoken words; the maximum is {max_words} "
-        f"(target 70-95 spoken words across 8-10 scenes of 5-10 words). "
+        f"(target 72-94 spoken words across 8-10 scenes). "
         f"Keep the story, short <=8-word hook, title, and repeatable kid line; "
         f"trim lines to cut about {excess_words} words, use ONLY allowed emotion IDs "
         "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
@@ -436,11 +457,19 @@ def generate_validated_script(
             last_errors = list(validation.hard_errors)
 
             error_categories = {extract_reason_category(e) for e in validation.hard_errors}
+            per_attempt_expand_cap = (
+                MAX_LENGTH_ADJUST_ROUNDS if regen_attempt == 1 else 1
+            )
+            needs_length_or_scenes = words < min_words or (
+                len(draft.scenes) < config.settings.audience.min_scenes and words <= max_words
+            )
             can_expand = (
                 error_categories <= {"word_count", "structure", "duration"}
-                and "word_count" in error_categories
-                and 25 <= words < min_words
-                and expand_rounds_used < MAX_LENGTH_ADJUST_ROUNDS
+                and ("word_count" in error_categories or "structure" in error_categories)
+                and needs_length_or_scenes
+                and words >= 25
+                and expand_rounds_used < 3
+                and (expand_rounds_used < per_attempt_expand_cap or regen_attempt > 1)
             )
             can_shorten = (
                 error_categories <= {"word_count", "structure", "duration"}

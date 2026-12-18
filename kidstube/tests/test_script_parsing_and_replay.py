@@ -709,10 +709,10 @@ def test_kaggle_failure_fixtures_have_no_secrets_and_fail_prompt_only_replay(
 
 def test_prompt_trimmed_and_has_length_and_catchphrase_rules(test_config: ConfigBundle) -> None:
     expected_fmt_notes = {
-        "moral_mini_story": "8 to 10 scenes",
-        "rhyme_song": "8 to 10 short rhyming",
-        "quiz_time": "minimum 8 scenes",
-        "fun_fact": "minimum 8 scenes",
+        "moral_mini_story": "9 to 10 scenes",
+        "rhyme_song": "9 to 10 bouncy rhyming",
+        "quiz_time": "9 to 10 scenes",
+        "fun_fact": "9 to 10 scenes",
     }
     for fmt_id, fmt_marker in expected_fmt_notes.items():
         topic = TopicCandidate(
@@ -729,8 +729,8 @@ def test_prompt_trimmed_and_has_length_and_catchphrase_rules(test_config: Config
             audience=test_config.settings.audience,
             config_dir=test_config.config_dir,
         )
-        assert "Write **8 to 10 scenes**" in prompt
-        assert "70 to 95 spoken words" in prompt
+        assert "Write **9 or 10 scenes**" in prompt
+        assert "72 to 94 words" in prompt
         assert "Too short or too long is a failure" in prompt
         assert "at most once per script" in prompt
         assert "stand-alone filler line" in prompt
@@ -887,8 +887,8 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
     assert len(seen_script_prompts) == 2
     assert "### Hard Creative & Safety Rules" in seen_script_prompts[0]
     assert seen_script_prompts[1].startswith("Here is your script (JSON):")
-    assert "target 70-95 spoken words" in seen_script_prompts[1]
-    assert "Keep the story, short <=8-word hook, and title; add" in seen_script_prompts[1]
+    assert "target 72-94 spoken words" in seen_script_prompts[1]
+    assert "Keep the story, short <=8-word" in seen_script_prompts[1]
     assert "short scenes (6-9 words each)" in seen_script_prompts[1]
     assert "### Hard Creative & Safety Rules" not in seen_script_prompts[1]
 
@@ -1245,4 +1245,128 @@ def test_real_kaggle_llm_emotion_adjectives_map_cleanly(test_config: ConfigBundl
     )
     assert parsed2.scenes[0].emotion == "talking"
     assert parsed2.scenes[1].emotion == "surprised"
+
+
+def test_missing_comma_json_repair_and_sympathetic_emotion(test_config: ConfigBundle) -> None:
+    raw_missing_comma = (
+        '{\n'
+        '  "title": "Sharing Blocks Makes Fun",\n'
+        '  "format_id": "moral_mini_story",\n'
+        '  "language": "en",\n'
+        '  "hook": "Grumpo guards blocks!",\n'
+        '  "hook_type": "conflict_hook",\n'
+        '  "scenes": [\n'
+        '    {\n'
+        '      "speaker": "pipo",\n'
+        '      "line": "Grumpo hid yellow blocks."\n'
+        '      "caption": "Grumpo hid blocks!",\n'
+        '      "emotion": "sympathetic",\n'
+        '      "location": "playroom"\n'
+        '    }\n'
+        '    {\n'
+        '      "speaker": "grumpo",\n'
+        '      "line": "Mine! Wait till I build something tall!"\n'
+        '      "caption": "Wait till I build!",\n'
+        '      "emotion": "naughty_grin",\n'
+        '      "location": "playroom"\n'
+        '    }\n'
+        '    {\n'
+        '      "speaker": "luna",\n'
+        '      "line": "Friends share bright wooden blocks so every tower shines!",\n'
+        '      "caption": "Friends share blocks!",\n'
+        '      "emotion": "happy",\n'
+        '      "location": "playroom"\n'
+        '    }\n'
+        '  ],\n'
+        '  "lesson": "Sharing makes towers tall.",\n'
+        '  "description": "Friends learn sharing together.",\n'
+        '  "hashtags": ["#PipoAndFriends", "#Shorts"]\n'
+        '}\n'
+    )
+    parsed = parse_script_draft_json(
+        raw_missing_comma,
+        bible=test_config.character_bible,
+        assets=test_config.assets,
+    )
+    assert len(parsed.scenes) == 3
+    assert parsed.scenes[0].emotion == "sad"
+    assert parsed.scenes[1].emotion == "naughty_grin"
+
+
+def test_expand_guidance_for_8scene_short_lines_and_recommended_hook(
+    test_config: ConfigBundle,
+) -> None:
+    from app.scripts.prompts import build_script_prompt
+
+    fmt = test_config.formats.get_format("funny_moment")
+    prompt = build_script_prompt(
+        topic=TopicCandidate(
+            topic_key="hook_hint_check",
+            title="Trixy Muffins",
+            theme="Telling the truth right away",
+            format_id="funny_moment",
+            metadata={"hook_type_hint": "mystery_giggle"},
+        ),
+        format_cfg=fmt,
+        bible=test_config.character_bible,
+        audience=test_config.settings.audience,
+        config_dir=test_config.config_dir,
+    )
+    assert '"hook_type": "mystery_giggle"' in prompt
+
+    # 8 scenes with tiny ~4-word lines should instruct expanding lines, not >10 scenes
+    eight_tiny = _valid_8scene_story_dict()
+    eight_tiny["hook"] = "Who dropped muffin crumbs?"
+    eight_tiny["hook_type"] = "mystery_giggle"
+    eight_tiny["format_id"] = "funny_moment"
+    eight_tiny["scenes"] = [
+        {
+            "speaker": "pipo" if i % 2 == 0 else "trixy",
+            "line": f"Tiny step {i}!",
+            "caption": "Tiny step!",
+            "emotion": "surprised" if i == 0 else "happy",
+            "location": "kitchen",
+        }
+        for i in range(8)
+    ]
+
+    eight_full = _valid_8scene_story_dict()
+    eight_full["hook"] = "Wait! Whose blue footprints are by the jar?"
+    eight_full["hook_type"] = "mystery_giggle"
+    eight_full["format_id"] = "funny_moment"
+    eight_full["scenes"] = [
+        {
+            "speaker": "pipo" if i % 2 == 0 else "trixy",
+            "line": (
+                "Look at those footprints!"
+                if i == 0
+                else (
+                    "Okay, it was me! Those warm muffins smelled so good!"
+                    if i == 3
+                    else f"Friends counted shiny muffin scene {i} with big bright smiles!"
+                )
+            ),
+            "caption": "Muffin clues!",
+            "emotion": "surprised" if i == 0 else "happy",
+            "location": "kitchen",
+        }
+        for i in range(9)
+    ]
+
+    llm = _RawFakeLLM([json.dumps(eight_tiny), json.dumps(eight_full)])
+    outcome = generate_validated_script(
+        topic=TopicCandidate(
+            topic_key="expand_8sc_short_lines",
+            title="Trixy Muffins",
+            theme="Telling the truth right away",
+            format_id="funny_moment",
+            metadata={"hook_type_hint": "mystery_giggle"},
+        ),
+        config=test_config,
+        llm_provider=llm,
+    )
+    assert outcome.attempt_number == 1
+    assert outcome.too_short_expanded_count == 1
+    assert "do NOT exceed 10 scenes!" in str(llm.feedbacks[1])
+
 

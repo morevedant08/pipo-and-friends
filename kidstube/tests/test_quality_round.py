@@ -73,8 +73,8 @@ def test_hook_validator_rejects_greetings_and_long_hooks(test_config: ConfigBund
         audience=test_config.settings.audience,
         config_dir=test_config.config_dir,
     )
-    assert "8 to 10 scenes" in prompt
-    assert "70 to 95 spoken words" in prompt
+    assert "9 or 10 scenes" in prompt
+    assert "72 to 94 words" in prompt
     assert "repeatable line kids can say along" in prompt
     assert "max 8 words" in prompt
 

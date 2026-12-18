@@ -34,14 +34,21 @@ def load_prompt_template(name: str, config_dir: Path | None = None) -> str:
     return path.read_text(encoding="utf-8")
 
 
+_STD_SCENE_TARGET = (
+    "9 to 10 scenes (Scene 1: 5-8 words; Scenes 2-10: 8-10 spoken words each, 72-94 total)"
+)
+
 FORMAT_SCENE_TARGETS: dict[str, str] = {
-    "moral_mini_story": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
-    "rhyme_song": "8 to 10 short rhyming scenes/lines (minimum 8 scenes, 5-10 words each)",
-    "quiz_time": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
-    "fun_fact": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
-    "good_habits": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
-    "funny_moment": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
-    "festival_seasonal": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "moral_mini_story": _STD_SCENE_TARGET,
+    "rhyme_song": (
+        "9 to 10 bouncy rhyming scenes "
+        "(Scene 1: 5-8 words; Scenes 2-10: 8-10 spoken words each, 72-94 total)"
+    ),
+    "quiz_time": _STD_SCENE_TARGET,
+    "fun_fact": _STD_SCENE_TARGET,
+    "good_habits": _STD_SCENE_TARGET,
+    "funny_moment": _STD_SCENE_TARGET,
+    "festival_seasonal": _STD_SCENE_TARGET,
 }
 
 
@@ -84,12 +91,28 @@ def build_script_prompt(
         notes.append(raw_meta_notes.strip())
 
     hook_hint = topic.metadata.get("hook_type_hint") if topic.metadata else None
-    if isinstance(hook_hint, str) and hook_hint.strip() in ALLOWED_HOOK_TYPES:
-        notes.append(f"Use hook_type '{hook_hint.strip()}' for strong batch variety.")
-
     avoid_hooks = topic.metadata.get("avoid_hook_types") if topic.metadata else None
-    if isinstance(avoid_hooks, (list, tuple, set)) and avoid_hooks:
-        blocked_str = ", ".join(sorted(str(h) for h in avoid_hooks))
+    avoid_set = (
+        {str(h) for h in avoid_hooks if h}
+        if isinstance(avoid_hooks, (list, tuple, set))
+        else set()
+    )
+    recommended_hook_type = "curiosity_question"
+    if isinstance(hook_hint, str) and hook_hint.strip() in ALLOWED_HOOK_TYPES:
+        recommended_hook_type = hook_hint.strip()
+    elif avoid_set:
+        for cand in ALLOWED_HOOK_TYPES:
+            if cand not in avoid_set:
+                recommended_hook_type = cand
+                break
+
+    if recommended_hook_type != "curiosity_question" or (
+        isinstance(hook_hint, str) and hook_hint.strip() == "curiosity_question"
+    ):
+        notes.append(f'MUST set "hook_type" to "{recommended_hook_type}" for batch variety.')
+
+    if avoid_set:
+        blocked_str = ", ".join(sorted(avoid_set))
         notes.append(f"Do NOT reuse hook_type values already used in this batch: {blocked_str}.")
 
     variety_block = ""
@@ -142,6 +165,7 @@ def build_script_prompt(
         allowed_emotions=allowed_emotions,
         allowed_locations=allowed_locations,
         allowed_hook_types=allowed_hook_types,
+        recommended_hook_type=recommended_hook_type,
         format_id=format_cfg.id,
         format_name=format_cfg.name,
         format_description=format_cfg.description,

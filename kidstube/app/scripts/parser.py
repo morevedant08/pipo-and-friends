@@ -163,6 +163,8 @@ _EMOTION_SYNONYMS = {
     "friendly": "happy",
     "warm": "happy",
     "warmly": "happy",
+    "kindly": "happy",
+    "reassured": "happy",
     "gentle": "happy",
     "kind": "happy",
     "caring": "happy",
@@ -190,6 +192,11 @@ _EMOTION_SYNONYMS = {
     "upset": "sad",
     "shy": "sad",
     "timid": "sad",
+    "sympathetic": "sad",
+    "empathetic": "sad",
+    "compassionate": "sad",
+    "pitying": "sad",
+    "worrying": "sad",
     "droopy": "sad",
     "disappointed": "sad",
     "sleepy": "sad",
@@ -282,6 +289,9 @@ _EMOTION_SYNONYMS = {
     "grumpy": "naughty_grin",
     "grumbling": "naughty_grin",
     "frowning": "naughty_grin",
+    "pouty": "naughty_grin",
+    "pouting": "naughty_grin",
+    "sneaking": "naughty_grin",
     "smirking": "naughty_grin",
     "teasing": "naughty_grin",
     "teasingly": "naughty_grin",
@@ -585,6 +595,58 @@ def strip_trailing_commas(json_text: str) -> str:
 
         out.append(ch)
         idx += 1
+    return "".join(out)
+
+
+def repair_missing_commas(json_text: str) -> str:
+    """Insert missing commas between complete JSON tokens across lines or object boundaries."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    last_token_char = ""
+    pending_ws: list[str] = []
+
+    def _is_value_end(token_ch: str) -> bool:
+        return token_ch in {'"', "}", "]", "e", "l"} or token_ch.isdigit()
+
+    for ch in json_text:
+        if in_string:
+            if pending_ws:
+                out.extend(pending_ws)
+                pending_ws.clear()
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                last_token_char = '"'
+            continue
+
+        if ch.isspace():
+            pending_ws.append(ch)
+            continue
+
+        ws_str = "".join(pending_ws)
+        pending_ws.clear()
+
+        if _is_value_end(last_token_char):
+            # Missing comma between adjacent array objects (`}\n  {` or `}{`)
+            if last_token_char == "}" and ch == "{":
+                out.append(",")
+            # Missing comma after a value/element before `"key"` / `{` / `[`
+            elif "\n" in ws_str and ch in {'"', "{", "["}:
+                out.append(",")
+
+        out.append(ws_str)
+        out.append(ch)
+        last_token_char = ch
+        if ch == '"':
+            in_string = True
+
+    if pending_ws:
+        out.extend(pending_ws)
     return "".join(out)
 
 
@@ -1125,10 +1187,14 @@ def parse_script_draft_json(
         try:
             payload = json.loads(cleaned_json)
         except json.JSONDecodeError as exc:
-            other_failures.append(
-                [f"Invalid JSON from LLM: {exc.msg} at line {exc.lineno}, col {exc.colno}."]
-            )
-            continue
+            repaired_json = strip_trailing_commas(repair_missing_commas(cleaned_json))
+            try:
+                payload = json.loads(repaired_json)
+            except json.JSONDecodeError:
+                other_failures.append(
+                    [f"Invalid JSON from LLM: {exc.msg} at line {exc.lineno}, col {exc.colno}."]
+                )
+                continue
 
         if not isinstance(payload, dict):
             other_failures.append(["LLM JSON root must be a JSON object."])
@@ -1182,7 +1248,10 @@ def parse_safety_verdict_json(raw_text: str) -> SafetyJudgeVerdict:
     try:
         payload = json.loads(json_str)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid safety verdict JSON: {exc.msg}.") from exc
+        try:
+            payload = json.loads(strip_trailing_commas(repair_missing_commas(json_str)))
+        except json.JSONDecodeError:
+            raise ValueError(f"Invalid safety verdict JSON: {exc.msg}.") from exc
 
     try:
         return SafetyJudgeVerdict.model_validate(payload)

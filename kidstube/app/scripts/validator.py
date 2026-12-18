@@ -35,6 +35,8 @@ _GREETING_OPENING_RE = re.compile(
 _ACTION_POSE_EMOTIONS: frozenset[str] = frozenset({"surprised", "naughty_grin", "walking", "happy"})
 logger = get_logger(__name__)
 PROMPT_EXAMPLE_LINES: tuple[str, ...] = (
+    "SAMPLE_ONLY: Wait! Polka-dot teapots hopped twice!",
+    "SAMPLE_ONLY: Look, friend! Paper butterflies danced beside our cardboard rocketship!",
     "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
     "SAMPLE_ONLY: Blue paper butterflies danced beside our cardboard rocketship!",
     "Look, Luna! My tall block tower just wobbled!",
@@ -441,7 +443,8 @@ def validate_script_draft(
                 (
                     "structure",
                     f"Script has {len(draft.scenes)} scenes; write {min_scenes}-"
-                    f"{config.settings.audience.max_scenes} short scenes (5-10 words each).",
+                    f"{config.settings.audience.max_scenes} scenes "
+                    "(Scene 1: 5-8 words; Scenes 2-10: 8-10 spoken words each).",
                 )
             )
 
@@ -467,15 +470,27 @@ def validate_script_draft(
     word_count = draft.spoken_word_count
     if word_count < min_words:
         shortfall = max(78, min_words + 6) - word_count
-        extra_scenes = max(1, min(6, (shortfall + 6) // 7))
-        tagged_errors.append(
-            (
-                "word_count",
-                f"Spoken word count is {word_count} words (target range: {min_words}-{max_words} "
-                f"words, ideal 70-95 words). Add {extra_scenes} short scenes (~{shortfall}+ "
-                "more words) before the lesson.",
+        if len(draft.scenes) >= min_scenes:
+            tagged_errors.append(
+                (
+                    "word_count",
+                    f"Spoken word count is {word_count} words "
+                    f"(target range: {min_words}-{max_words} words, ideal 72-94 words). "
+                    "Keep 8-10 scenes and lengthen short Scenes 2+ "
+                    f"dialogue lines to 8-10 words each (need ~{shortfall}+ more words).",
+                )
             )
-        )
+        else:
+            extra_scenes = max(1, min(6, (shortfall + 6) // 7))
+            tagged_errors.append(
+                (
+                    "word_count",
+                    f"Spoken word count is {word_count} words "
+                    f"(target range: {min_words}-{max_words} words, ideal 72-94 words). "
+                    f"Add {extra_scenes} scenes and write 8-10 spoken "
+                    f"words per Scenes 2+ line (~{shortfall}+ more words) before the lesson.",
+                )
+            )
     elif word_count > max_words:
         excess = max(5, word_count - max(88, (min_words + max_words) // 2))
         tagged_errors.append(
