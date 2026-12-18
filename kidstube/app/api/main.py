@@ -24,6 +24,8 @@ from app.publish.review_queue import (
     set_review_decision,
 )
 from app.schemas.pipeline import AssetDecisionResult, MockRunSummary, ReviewDecisionResult
+from app.topics.selector import select_batch_topics
+from app.topics.trends import list_topic_records, refresh_trend_candidates
 from app.visuals.assets import (
     approve_asset,
     list_asset_records,
@@ -115,6 +117,48 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
     @app.get("/formats")
     def list_formats(bundle: ConfigDep) -> dict[str, Any]:
         return bundle.formats.model_dump()
+
+    @app.get("/topics")
+    def list_topics(
+        db: DbDep,
+        status: str | None = None,
+        category: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        return list_topic_records(
+            db,
+            status_filter=status,
+            category_filter=category,
+            limit=limit,
+        )
+
+    @app.post("/topics/refresh")
+    def refresh_topics_endpoint(
+        bundle: ConfigDep,
+        db: DbDep,
+        offline: bool = True,
+        save_pool: bool = False,
+    ) -> dict[str, Any]:
+        return refresh_trend_candidates(
+            bundle,
+            db,
+            offline=offline,
+            save_pool=save_pool,
+        ).model_dump()
+
+    @app.get("/topics/plan")
+    def plan_topics_endpoint(
+        bundle: ConfigDep,
+        db: DbDep,
+        n: int = 6,
+        format_override: str | None = None,
+    ) -> dict[str, Any]:
+        return select_batch_topics(
+            bundle,
+            db,
+            n=n,
+            format_override=format_override,
+        ).model_dump()
 
     @app.get("/videos")
     def list_videos(db: DbDep) -> list[dict[str, Any]]:

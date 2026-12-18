@@ -508,3 +508,55 @@ class AssetDecisionResult(BaseModel):
     relative_path: str
     seed: int
     notes: str = ""
+
+
+class TrendSignal(BaseModel):
+    """Raw candidate signal collected from festivals, YouTube Suggest, or public RSS."""
+
+    raw_title: str
+    raw_description: str = ""
+    source: str
+    country: str = "US"
+    signal_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    suggested_format: str | None = None
+    category: Literal["evergreen", "trend_seasonal", "experiment"] = "trend_seasonal"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrendCandidateRecord(BaseModel):
+    """Scored, safety-checked, deduplicated topic candidate stored in DB or trend_pool.yaml."""
+
+    topic_key: str
+    title: str
+    theme: str
+    format_id: str
+    category: Literal["evergreen", "trend_seasonal", "experiment"] = "trend_seasonal"
+    source: str
+    language: str = "en"
+    score: float = Field(default=0.5, ge=0.0, le=1.0)
+    status: Literal["candidate", "selected", "skipped", "rejected"] = "candidate"
+    rejection_reason: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrendRefreshSummary(BaseModel):
+    """Summary returned by `kidstube topics refresh` or `POST /topics/refresh`."""
+
+    fetched_signals: int
+    accepted_candidates: int
+    rejected_safety: int
+    rejected_offtopic: int
+    deduplicated: int
+    saved_to_db: int
+    pool_file: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    candidates: list[TrendCandidateRecord] = Field(default_factory=list)
+
+
+class TopicPlanSummary(BaseModel):
+    """Preview of mix-weighted N-topic selection returned by `kidstube topics plan`."""
+
+    requested_n: int
+    mix_weights: dict[str, float]
+    category_counts: dict[str, int] = Field(default_factory=dict)
+    selected: list[TopicCandidate] = Field(default_factory=list)

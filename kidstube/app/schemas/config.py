@@ -179,6 +179,29 @@ class KaggleSettings(BaseModel):
     image_model_id: str = "black-forest-labs/FLUX.2-klein-4B"
 
 
+class TrendSourcesConfig(BaseModel):
+    """Toggle switches for Phase 5 free public trend collectors."""
+
+    festival_calendar: bool = True
+    youtube_suggest: bool = True
+    google_trends_rss: bool = True
+
+
+class TrendsConfig(BaseModel):
+    """Configuration for trend discovery, kids' safety filtering, and format routing."""
+
+    enabled: bool = True
+    countries: list[str] = Field(default_factory=lambda: ["US", "GB", "CA", "AU", "IN"])
+    request_timeout_sec: int = Field(default=8, ge=1, le=30)
+    max_signals_per_source: int = Field(default=15, ge=1, le=50)
+    max_feed_items_per_country: int = Field(default=20, ge=1, le=50)
+    sources: TrendSourcesConfig = Field(default_factory=TrendSourcesConfig)
+    youtube_suggest_stems: list[str] = Field(default_factory=list)
+    kids_positive_keywords: list[str] = Field(default_factory=list)
+    excluded_news_keywords: list[str] = Field(default_factory=list)
+    format_keywords: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class TopicSeedConfig(BaseModel):
     id: str
     title: str
@@ -191,6 +214,10 @@ class TopicSeedConfig(BaseModel):
 class TopicsSettings(BaseModel):
     mix_weights: dict[str, float]
     evergreen_seeds: list[TopicSeedConfig]
+    pool_file: str = "config/trend_pool.yaml"
+    dedup_similarity_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    recent_topic_window: int = Field(default=30, ge=1, le=200)
+    enable_live_trends_in_batch: bool = False
 
 
 class RenderSettings(BaseModel):

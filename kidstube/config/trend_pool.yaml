@@ -1,0 +1,4 @@
+# Tracked candidate pool refreshed on Mac (`kidstube topics refresh --save-pool`)
+# so Kaggle batch runs can consume vetted trends offline without local DB access.
+updated_at: null
+candidates: []

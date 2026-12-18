@@ -31,7 +31,8 @@ from app.schemas.pipeline import (
     BatchVideoMetadata,
 )
 from app.scripts.variety import StoredScriptRef, draft_to_ref, load_recent_script_refs
-from app.topics.selector import select_diverse_batch_seeds
+from app.topics.selector import select_batch_topics
+from app.topics.trends import refresh_trend_candidates
 from app.visuals.assets import MANIFEST_FILENAME, assert_approved_assets_available
 
 logger = get_logger(__name__)
@@ -147,9 +148,31 @@ def run_batch_pipeline(
     existing_by_idx: dict[int, BatchCheckpointItem] = {
         item.batch_index: item for item in checkpoint.items if _is_item_valid_on_disk(item)
     }
-    seeds = config.settings.topics.evergreen_seeds
-    selected_seeds = select_diverse_batch_seeds(seeds, n)
-    formats = config.formats.formats
+    if config.settings.topics.enable_live_trends_in_batch:
+        try:
+            refresh_trend_candidates(
+                config=config,
+                session=session,
+                offline=False,
+                llm_provider=active_providers.llm,
+            )
+        except Exception as exc:
+            logger.warning("Live trend refresh skipped in batch: %s", exc)
+
+    topic_plan = select_batch_topics(
+        config=config,
+        session=session,
+        n=n,
+        format_override=format_override,
+        run_suffix=checkpoint.batch_id,
+    )
+    selected_topics = topic_plan.selected
+    logger.info(
+        "Topic plan (n=%d, weights=%s, mix=%s)",
+        n,
+        topic_plan.mix_weights,
+        topic_plan.category_counts,
+    )
 
     newly_rendered = 0
     resumed_skipped = 0
@@ -179,23 +202,29 @@ def run_batch_pipeline(
             )
             continue
 
-        seed = selected_seeds[idx] if idx < len(selected_seeds) else None
-        seed_id = seed.id if seed else None
-        chosen_format = format_override
-        if chosen_format is None and seed is None and formats:
-            chosen_format = formats[idx % len(formats)].id
+        chosen_topic = selected_topics[idx]
+        seed_id = str((chosen_topic.metadata or {}).get("seed_id") or chosen_topic.source)
+        chosen_format = format_override or chosen_topic.format_id
 
         extra_meta: dict[str, Any] = {"camera_preset_index": idx}
         if used_hook_types and len(used_hook_types) < 7:
             extra_meta["avoid_hook_types"] = sorted(used_hook_types)
 
-        logger.info("Generating script for batch item %d/%d (seed=%s)...", idx + 1, n, seed_id)
+        logger.info(
+            "Generating script for batch item %d/%d (category=%s, source=%s, title='%s')...",
+            idx + 1,
+            n,
+            chosen_topic.category,
+            chosen_topic.source,
+            chosen_topic.title,
+        )
         try:
             prepared = prepare_video_script_stage(
                 config=config,
                 session=session,
-                topic_seed_id=seed_id,
+                topic_seed_id=None,
                 format_override=chosen_format,
+                topic_candidate=chosen_topic,
                 work_root_dir=work_root,
                 providers=active_providers,
                 recent_scripts=[*db_history, *batch_refs],
@@ -228,12 +257,12 @@ def run_batch_pipeline(
     _release_llm_vram(active_providers.llm)
 
     # Stage B: synthesize voice, compose approved assets, and render MP4s
-    for idx, seed_id, prepared in prepared_jobs:
+    for idx, item_seed_id, prepared in prepared_jobs:
         logger.info(
             "Rendering batch item %d/%d (seed=%s, title='%s')...",
             idx + 1,
             n,
-            seed_id,
+            item_seed_id,
             prepared.script_draft.title,
         )
         item_music = resolve_music_style(config.settings.render.bgm_style, batch_index=idx)

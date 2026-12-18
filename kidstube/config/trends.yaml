@@ -1,0 +1,133 @@
+# Phase 5 Trend Engine configuration (zero paid APIs; free public signals + safety filters)
+enabled: true
+countries: ["US", "GB", "CA", "AU", "IN"]
+request_timeout_sec: 8
+max_signals_per_source: 15
+max_feed_items_per_country: 20
+
+sources:
+  festival_calendar: true
+  youtube_suggest: true
+  google_trends_rss: true
+
+# Stems queried against free public YouTube search autocomplete to surface high-demand kid topics
+youtube_suggest_stems:
+  - "why do animals"
+  - "fun facts for kids"
+  - "good habits song for kids"
+  - "animal quiz for kids"
+  - "bedtime story about kindness"
+  - "science experiments for kids"
+  - "counting rhyme for toddlers"
+  - "why does space"
+
+# At least one positive kids-education/nature/habits keyword is required for unprompted RSS trends
+kids_positive_keywords:
+  - "animal"
+  - "animals"
+  - "space"
+  - "star"
+  - "stars"
+  - "moon"
+  - "planet"
+  - "rainbow"
+  - "rain"
+  - "cloud"
+  - "weather"
+  - "butterfly"
+  - "butterflies"
+  - "flower"
+  - "seed"
+  - "tree"
+  - "garden"
+  - "ocean"
+  - "fish"
+  - "owl"
+  - "dinosaur"
+  - "dinosaurs"
+  - "fruit"
+  - "clean"
+  - "brush"
+  - "wash"
+  - "teeth"
+  - "sleep"
+  - "share"
+  - "sharing"
+  - "kind"
+  - "kindness"
+  - "honest"
+  - "friend"
+  - "colour"
+  - "color"
+  - "shape"
+  - "number"
+  - "counting"
+  - "alphabet"
+  - "quiz"
+  - "riddle"
+  - "fact"
+  - "facts"
+  - "science"
+  - "nature"
+  - "spring"
+  - "winter"
+  - "festival"
+  - "lantern"
+  - "earth day"
+  - "kids"
+  - "children"
+  - "toddler"
+  - "preschool"
+  - "habit"
+  - "habits"
+  - "polite"
+  - "manners"
+  - "bubble"
+  - "bird"
+  - "bee"
+  - "honeybee"
+
+# News, politics, sports betting, finance, and adult entertainment exclusions
+excluded_news_keywords:
+  - "election"
+  - "senate"
+  - "parliament"
+  - "president"
+  - "minister"
+  - "stock"
+  - "stocks"
+  - "crypto"
+  - "bitcoin"
+  - "nfl"
+  - "nba"
+  - "fifa"
+  - "ufc"
+  - "betting"
+  - "casino"
+  - "lottery"
+  - "arrest"
+  - "jail"
+  - "lawsuit"
+  - "scandal"
+  - "divorce"
+  - "celebrity"
+  - "trailer"
+  - "box office"
+  - "horror"
+  - "crime"
+  - "police"
+  - "court"
+  - "tariff"
+  - "inflation"
+  - "earthquake"
+  - "crash"
+  - "politics"
+  - "breaking news"
+
+format_keywords:
+  quiz_time: ["quiz", "riddle", "guess", "trivia", "which animal"]
+  fun_fact: ["why", "how", "fact", "facts", "science", "planet", "star", "space", "butterfly", "dinosaur", "ocean", "rainbow"]
+  good_habits: ["wash", "brush", "teeth", "clean", "tidy", "habit", "habits", "bedtime", "sleep", "vegetables", "fruit", "manners", "polite"]
+  rhyme_song: ["song", "rhyme", "chant", "count", "counting", "alphabet", "abc", "colour", "color", "clap"]
+  festival_seasonal: ["festival", "diwali", "holi", "earth day", "kindness day", "winter", "spring", "lantern", "season"]
+  funny_moment: ["silly", "funny", "giggle", "oops", "pancake", "crumb", "surprise", "trick"]

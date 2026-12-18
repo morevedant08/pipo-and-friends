@@ -177,6 +177,25 @@ kidstube publish --video-id 2 --schedule 2026-12-20T09:00:00Z
 kidstube youtube status
 ```
 
+### 6. Phase 5 Trend Engine (`topics`)
+
+Collects upcoming `config/festivals.yaml` events plus free public YouTube Suggest autocomplete queries and Google Trends Daily RSS feeds (no paid APIs), filters against `config/blocklist.yaml` + `config/trends.yaml`, converts vetted signals into 100% original age 4–7 themes, deduplicates against recent DB topics/scripts, and feeds `mix_weights` (`evergreen` / `trend_seasonal` / `experiment`) into `batch`:
+
+```bash
+# Collect free trends + festival windows on Mac, save to DB, and sync tracked pool for Kaggle:
+kidstube topics refresh --save-pool
+# Offline calendar-only refresh (no HTTP requests):
+kidstube topics refresh --offline --save-pool
+
+# Inspect stored candidates, preview the next N-topic batch slate, or manually curate:
+kidstube topics list
+kidstube topics plan --n 6
+kidstube topics add --title "Why Fireflies Glow" --theme "Simple science on fireflies" --format fun_fact
+kidstube topics reject 12
+```
+
+To push curated trends to Kaggle batch runs, commit `config/trend_pool.yaml` before `kidstube kaggle push --mode batch`.
+
 ---
 
 ## Testing

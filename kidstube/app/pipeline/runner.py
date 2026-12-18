@@ -144,6 +144,7 @@ def prepare_video_script_stage(
     *,
     topic_seed_id: str | None = None,
     format_override: str | None = None,
+    topic_candidate: TopicCandidate | None = None,
     work_root_dir: Path | None = None,
     providers: ProviderRegistry | None = None,
     recent_scripts: Sequence[StoredScriptRef] | None = None,
@@ -165,16 +166,35 @@ def prepare_video_script_stage(
         run_dir,
     )
 
-    topic_candidate = select_mock_topic(
-        config=config,
-        topic_seed_id=topic_seed_id,
-        format_override=format_override,
-        unique_suffix=run_id,
-    )
+    if topic_candidate is None:
+        resolved_topic = select_mock_topic(
+            config=config,
+            topic_seed_id=topic_seed_id,
+            format_override=format_override,
+            unique_suffix=run_id,
+        )
+    else:
+        resolved_format = format_override or topic_candidate.format_id
+        resolved_topic = topic_candidate.model_copy(
+            update={
+                "format_id": resolved_format,
+                "topic_key": (
+                    topic_candidate.topic_key
+                    if topic_candidate.topic_key.endswith(run_id)
+                    else f"{topic_candidate.topic_key}_{run_id}"
+                ),
+            }
+        )
+    topic_candidate = resolved_topic
     if extra_topic_metadata:
         topic_candidate = topic_candidate.model_copy(
             update={"metadata": {**(topic_candidate.metadata or {}), **extra_topic_metadata}}
         )
+    src_topic_id = (topic_candidate.metadata or {}).get("source_topic_id")
+    if isinstance(src_topic_id, int):
+        src_row = session.get(Topic, src_topic_id)
+        if src_row is not None and src_row.status == "candidate":
+            src_row.status = "selected"
     topic_row = Topic(
         topic_key=topic_candidate.topic_key,
         title=topic_candidate.title,

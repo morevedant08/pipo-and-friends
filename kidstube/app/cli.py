@@ -42,6 +42,13 @@ from app.publish.youtube_auth import (
 )
 from app.scripts.eval import format_eval_report, run_script_evaluation
 from app.scripts.generator import format_script_replay_report, replay_raw_script
+from app.topics.selector import select_batch_topics
+from app.topics.trends import (
+    add_manual_topic,
+    list_topic_records,
+    refresh_trend_candidates,
+    set_topic_status,
+)
 from app.visuals.assets import (
     approve_asset,
     build_asset_library,
@@ -418,6 +425,78 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     yt_status.add_argument("--limit", type=int, default=10, help="Max recent uploads to query")
     yt_status.add_argument("--json", dest="as_json", action="store_true")
+
+    topics_cmd = sub.add_parser(
+        "topics",
+        help="Phase 5 Trend Engine: refresh free trends, inspect queue, plan mix, or curate",
+    )
+    topics_sub = topics_cmd.add_subparsers(dest="topics_action", required=True)
+
+    topics_refresh = topics_sub.add_parser(
+        "refresh",
+        help=(
+            "Collect festival windows + free YouTube Suggest / Google Trends RSS, "
+            "filter, and score"
+        ),
+    )
+    topics_refresh.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip HTTP requests and collect only local festival_calendar signals",
+    )
+    topics_refresh.add_argument(
+        "--geo",
+        default=None,
+        help="Comma-separated country codes for Google Trends RSS (e.g. US,IN,GB)",
+    )
+    topics_refresh.add_argument(
+        "--save-pool",
+        action="store_true",
+        help="Also save accepted trend candidates to config/trend_pool.yaml for Kaggle sync",
+    )
+    topics_refresh.add_argument("--json", dest="as_json", action="store_true")
+
+    topics_list = topics_sub.add_parser("list", help="List stored Topic rows by score/status")
+    topics_list.add_argument(
+        "--status",
+        default=None,
+        choices=["candidate", "selected", "skipped", "rejected"],
+    )
+    topics_list.add_argument(
+        "--category",
+        default=None,
+        choices=["evergreen", "trend_seasonal", "experiment"],
+    )
+    topics_list.add_argument("--limit", type=int, default=30)
+    topics_list.add_argument("--json", dest="as_json", action="store_true")
+
+    topics_plan = topics_sub.add_parser(
+        "plan",
+        help="Preview the mix-weighted, deduplicated N-topic batch slate",
+    )
+    topics_plan.add_argument("--n", type=int, default=6)
+    topics_plan.add_argument("--format", dest="format_override", default=None)
+    topics_plan.add_argument("--json", dest="as_json", action="store_true")
+
+    topics_reject = topics_sub.add_parser("reject", help="Mark a stored Topic id as rejected")
+    topics_reject.add_argument("topic_id", type=int)
+
+    topics_approve = topics_sub.add_parser(
+        "approve",
+        help="Mark a stored Topic id as an active candidate",
+    )
+    topics_approve.add_argument("topic_id", type=int)
+
+    topics_add = topics_sub.add_parser("add", help="Manually add a safety-checked candidate topic")
+    topics_add.add_argument("--title", required=True)
+    topics_add.add_argument("--theme", required=True)
+    topics_add.add_argument("--format", dest="format_override", required=True)
+    topics_add.add_argument(
+        "--category",
+        default="trend_seasonal",
+        choices=["evergreen", "trend_seasonal", "experiment"],
+    )
+    topics_add.add_argument("--hook-type", dest="hook_type_hint", default=None)
     return parser
 
 
@@ -536,6 +615,117 @@ def _run_youtube_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
     except (YouTubeAuthError, YouTubeUploadError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    return 1
+
+
+def _run_topics_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
+    engine = create_db_engine(config.env.database_url)
+    init_db(engine)
+    SessionLocal = create_session_factory(engine)
+    action = args.topics_action
+
+    with SessionLocal() as session:
+        if action == "refresh":
+            geos = (
+                [g.strip().upper() for g in str(args.geo).split(",") if g.strip()]
+                if args.geo
+                else None
+            )
+            summary = refresh_trend_candidates(
+                config,
+                session,
+                offline=bool(args.offline),
+                countries=geos,
+                save_pool=bool(args.save_pool),
+            )
+            if args.as_json:
+                print(summary.model_dump_json(indent=2))
+            else:
+                print(
+                    f"=== kidstube topics refresh ===\n"
+                    f"Fetched: {summary.fetched_signals} | Accepted: {summary.accepted_candidates}"
+                    f" | Rejected safety: {summary.rejected_safety}"
+                    f" | Off-topic: {summary.rejected_offtopic}"
+                    f" | Deduplicated: {summary.deduplicated} | Saved to DB: {summary.saved_to_db}"
+                )
+                if summary.pool_file:
+                    print(f"Pool synced: {summary.pool_file}")
+                for warn in summary.warnings:
+                    print(f"  [WARN] {warn}")
+                for cand in summary.candidates[:15]:
+                    print(
+                        f"  - [{cand.score:.2f}] ({cand.source} -> {cand.format_id}) {cand.title}"
+                    )
+            return 0
+
+        if action == "list":
+            rows = list_topic_records(
+                session,
+                status_filter=args.status,
+                category_filter=args.category,
+                limit=int(args.limit),
+            )
+            if args.as_json:
+                print(json.dumps(rows, indent=2))
+            else:
+                if not rows:
+                    print("No topics stored matching filters.")
+                for row in rows:
+                    print(
+                        f"#{row['id']} [{row['score']:.2f}] {row['status']:9s} "
+                        f"{row['category']:14s} ({row['source']} -> {row['format_id']}) "
+                        f"{row['title']}"
+                    )
+            return 0
+
+        if action == "plan":
+            plan = select_batch_topics(
+                config,
+                session,
+                n=int(args.n),
+                format_override=args.format_override,
+            )
+            if args.as_json:
+                print(plan.model_dump_json(indent=2))
+            else:
+                print(
+                    f"=== kidstube topics plan (n={plan.requested_n}) ===\n"
+                    f"Mix counts: {plan.category_counts} (weights={plan.mix_weights})"
+                )
+                for idx, planned in enumerate(plan.selected, start=1):
+                    print(
+                        f"  {idx}. [{planned.category:14s} | {planned.format_id:17s} | "
+                        f"{planned.source}] {planned.title}"
+                    )
+            return 0
+
+        if action in {"reject", "approve"}:
+            target_status = "rejected" if action == "reject" else "candidate"
+            try:
+                res = set_topic_status(session, int(args.topic_id), target_status)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
+            return 0
+
+        if action == "add":
+            try:
+                res = add_manual_topic(
+                    config,
+                    session,
+                    title=args.title,
+                    theme=args.theme,
+                    format_id=args.format_override,
+                    category=args.category,
+                    hook_type_hint=args.hook_type_hint,
+                )
+            except (ValueError, KeyError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
+            return 0
+
     return 1
 
 
@@ -876,6 +1066,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "youtube":
         return _run_youtube_cli(args, config)
+
+    if args.command == "topics":
+        return _run_topics_cli(args, config)
 
     parser.print_help()
     return 1

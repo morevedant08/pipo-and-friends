@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from app.schemas.config import (
     FormatsCatalog,
     LanguagesCatalog,
     SettingsConfig,
+    TrendsConfig,
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +75,7 @@ class ConfigBundle:
     festivals: FestivalsCatalog
     blocklist: BlocklistConfig
     assets: AssetsConfig
+    trends: TrendsConfig = field(default_factory=TrendsConfig)
 
     @property
     def artifacts_dir(self) -> Path:
@@ -161,6 +163,14 @@ def load_config(
         if assets_path.exists()
         else AssetsConfig()
     )
+    trends_path = resolved_config_dir / "trends.yaml"
+    if not trends_path.exists():
+        trends_path = PACKAGE_ROOT / "config" / "trends.yaml"
+    trends = (
+        TrendsConfig.model_validate(_read_yaml(trends_path))
+        if trends_path.exists()
+        else TrendsConfig()
+    )
 
     return ConfigBundle(
         root_dir=resolved_root,
@@ -173,4 +183,5 @@ def load_config(
         festivals=festivals,
         blocklist=blocklist,
         assets=assets,
+        trends=trends,
     )

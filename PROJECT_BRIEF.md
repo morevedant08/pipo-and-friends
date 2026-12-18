@@ -47,8 +47,8 @@ Build an automated pipeline that creates original, AI-generated **30–60 second
 | **Phase 2** | Real LLM provider (`local_hf_4bit`), externalized prompt templates, validation + 3-attempt retries, variety guard, and rule + LLM/frame safety checks | **Done** |
 | **Phase 3** | Kokoro TTS (`kokoro`), FLUX.2 Klein assets (`flux2_klein`), border colour-key + `rembg` (`u2net`) cutout, curated `/assets` UI, `SceneComposer`, and Kaggle `MODE=assets`/`MODE=batch` split | **Done** |
 | **Phase 4** | YouTube Data API v3 upload (`youtube_api`), Desktop OAuth outside repo, `videos.insert` guardrails (`private`, `selfDeclaredMadeForKids`, `containsSyntheticMedia`), `--dry-run`/`--schedule`, upload tracking, and setup guide | **Done** |
-| **Phase 5** | Trend engine | **Next** |
-| **Phase 6** | Analytics ingestion + bandit optimizer | **Planned** |
+| **Phase 5** | Trend engine (`topics refresh\|list\|plan\|add\|approve\|reject`, `config/trends.yaml` + `trend_pool.yaml`, free YouTube Suggest + Google Trends RSS + `festivals.yaml`, IP/safety filter, dedup, and `mix_weights` selector) | **Done** |
+| **Phase 6** | Analytics ingestion + bandit optimizer | **Next** |
 | **Phase 7** | Multilingual support, batch scaling, and dashboard | **Planned** |
 
 ---

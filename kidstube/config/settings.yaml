@@ -40,6 +40,10 @@ topics:
     evergreen: 0.70
     trend_seasonal: 0.20
     experiment: 0.10
+  pool_file: "config/trend_pool.yaml"
+  dedup_similarity_threshold: 0.50
+  recent_topic_window: 30
+  enable_live_trends_in_batch: false
   evergreen_seeds:
     - id: "sharing_blocks"
       title: "Grumpo Learns to Share the Tallest Block Tower"
