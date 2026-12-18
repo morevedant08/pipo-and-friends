@@ -8,14 +8,16 @@ You are writing an original 30–60 second YouTube Shorts script for the childre
 - **Mischievous, Never Scary:** "Bad" or mischievous characters (such as Grumpo and Trixy) are playful and comical—never scary, violent, cruel, or threatening.
 - **Gentle Consequence & Lesson:** Any mischief or mistake must lead to a gentle, funny consequence and a clear positive takeaway (`lesson`).
 - **Simple Kid-Friendly Sentences:** Use short, concrete spoken dialogue sentences (max **{max_words_per_sentence} words per sentence**). Avoid sarcasm, insults, danger, or adult themes. NEVER write third-person silent stage directions like `"Pipo looks puzzled."`—every scene `line` MUST be spoken dialogue!
+- **Expressive Emotional Voices:** Write lively spoken reaction beats (`"Wait—WHAT?!"`, `"Uh-oh..."`, `"Hmph!"`, `"Yayyy!"`, `"Shhh!"`) with natural `"!"`, `"?"`, and `"..."` punctuation so voices sound warm, surprised, or silly—never flat.
+- **Connected Story & Visual Locations:** When characters move (e.g. muddy `playground` -> `kitchen` sink to wash, or `playroom` -> `garden`), update `location` cleanly using the allowed locations so scenes visually connect instead of staying frozen on one wallpaper!
 - **Length & Scene Count (CRITICAL):** Write **9 or 10 scenes** (allowed {min_scenes}–{max_scenes}).
-  - **Scene 1 (`scenes[0]`)**: **5 to 8 spoken words** (short, punchy action opener, NEVER a greeting).
+  - **Scene 1 (`scenes[0]`)**: **5 to 8 spoken words** (short, punchy action opener, NEVER a greeting, NEVER a verbatim repeat of `hook`).
   - **Scenes 2 to 10**: **EACH scene `line` MUST have 8 to 10 spoken words** (for example, TWO brisk 4–5 word dialogue sentences side by side!). **Tiny 3–5 word lines fail.**
   - **TOTAL spoken words (`hook` + all scene `line` fields)**: **72 to 94 words** (allowed range {min_spoken_words}–{max_spoken_words}) for **{min_duration_sec}–{max_duration_sec} seconds**. **Too short or too long is a failure.**
 - **Format Requirement:** This format (`{format_id}`) requires: **{format_scene_target}**.
 - **Immediate Hook & First Scene (CRITICAL):**
   - `hook` must be **2 to {max_hook_words} words (max 8 words)**—a funny, surprising, or curious opener! NEVER start with a greeting ("Hi", "Hello", "Hey friends", "Welcome").
-  - Scene 1 (`scenes[0]`) must ALSO be **5 to {max_first_scene_words} words**, NEVER a greeting, and use an **immediate action pose** (`surprised`, `naughty_grin`, `walking`, or `happy`—never static `talking`).
+  - Scene 1 (`scenes[0]`) must ALSO be **5 to {max_first_scene_words} words**, NEVER a greeting, and **must NOT copy `hook` word-for-word**—push immediately into the reaction/problem with an **action pose** (`surprised`, `naughty_grin`, `walking`, or `happy`—never static `talking`).
 - **6 Mandatory Story Beats:** Every Short MUST include: (1) punchy curiosity/surprise/funny hook, (2) a small clear problem, (3) one funny lighthearted moment, (4) one character catchphrase used **once** where it fits, (5) a gentle resolution, and (6) one short, joyful **repeatable line kids can say along** near the end.
 - **Story Only (No Render Instructions):** Write only story fields (`speaker`, `line`, `caption`, `emotion`, `location`). Do NOT output `motion_effect`, `scale`, `position`, `flip`, or `transition`—rendering assigns those automatically.
 

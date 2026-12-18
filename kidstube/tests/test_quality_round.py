@@ -516,3 +516,139 @@ def test_verify_batch_catches_frozen_unsafe_caption_late_speech_and_dup_variety(
     assert report.videos[0].checks["d_caption_timing"].passed is False
     assert report.videos[0].checks["g_animation"].passed is False
     assert report.batch_variety.passed is False
+
+
+def test_grounding_props_contact_shadows_and_dynamic_shots(
+    test_config: ConfigBundle,
+    tmp_path: Path,
+) -> None:
+    from PIL import ImageDraw
+
+    from app.providers.kokoro_tts import shape_text_for_emotion, shift_pcm16_pitch
+    from app.render.composer import SceneComposer
+    from app.render.props import (
+        apply_ground_stage_cushion,
+        build_reaction_badge,
+        draw_contact_shadow,
+        infer_prop_for_scene,
+        render_story_prop_sprite,
+        trim_sprite_rgba,
+    )
+    from app.scripts.parser import map_emotion_to_pose
+
+    # 1. Trim transparent padding under character shoes so feet meet the floor line cleanly
+    padded = Image.new("RGBA", (100, 140), (0, 0, 0, 0))
+    ImageDraw.Draw(padded).rectangle([(20, 10), (80, 90)], fill=(255, 180, 0, 255))
+    trimmed = trim_sprite_rgba(padded, pad=1)
+    assert trimmed.height <= 85
+
+    # 2. Ground cushion + contact shadow paint visible pixels under feet
+    bg = Image.new("RGBA", (360, 640), (80, 60, 140, 255))
+    grounded_bg = apply_ground_stage_cushion(bg, "night_sky", 0.70)
+    assert grounded_bg.getpixel((180, int(640 * 0.70))) != (80, 60, 140, 255)
+
+    stage = Image.new("RGB", (360, 640), (240, 240, 240))
+    draw_contact_shadow(stage, cx=180, ground_y=440, sprite_width=120)
+    assert stage.getpixel((180, 440))[0] < 200
+
+    # 3. Props and comic badges render cleanly
+    prop_id = infer_prop_for_scene("Grumpo hides the shiny block tower in playroom")
+    assert prop_id == "block_tower"
+    prop_img = render_story_prop_sprite(prop_id, size=180)
+    assert prop_img.mode == "RGBA" and prop_img.getbbox() is not None
+    badge_img = build_reaction_badge("surprise", 1080)
+    assert badge_img.getbbox() is not None
+
+    # 4. Dynamic 4-shot composition with grounded coordinates (>= 0.68) and reactive listeners
+    assets_dir = tmp_path / "lib"
+    (assets_dir / "backgrounds").mkdir(parents=True)
+    for bg_name in ("playroom", "night_sky"):
+        Image.new("RGB", (360, 640), (210, 235, 255)).save(
+            assets_dir / "backgrounds" / f"{bg_name}.png"
+        )
+    recs = [
+        AssetRecord(
+            asset_id=f"bg__{bg_name}",
+            kind="background",
+            name=bg_name,
+            relative_path=f"backgrounds/{bg_name}.png",
+            prompt=bg_name,
+            seed=1,
+            model="mock",
+            status="approved",
+            created_at="2026-12-18T00:00:00Z",
+            updated_at="2026-12-18T00:00:00Z",
+        )
+        for bg_name in ("playroom", "night_sky")
+    ]
+    for cid in ("pipo", "grumpo", "luna", "bobo", "trixy", "professor_hoot"):
+        (assets_dir / cid).mkdir(parents=True)
+        for pose in ("happy", "surprised", "naughty_grin", "sad", "talking"):
+            rel = f"{cid}/{pose}.png"
+            sp = Image.new("RGBA", (180, 220), (0, 0, 0, 0))
+            ImageDraw.Draw(sp).ellipse([(20, 10), (160, 210)], fill=(255, 190, 60, 255))
+            sp.save(assets_dir / rel)
+            recs.append(
+                AssetRecord(
+                    asset_id=f"{cid}__{pose}",
+                    kind="character",
+                    name=pose,
+                    character_id=cid,
+                    pose=pose,
+                    relative_path=rel,
+                    prompt=pose,
+                    seed=2,
+                    model="mock",
+                    status="approved",
+                    created_at="2026-12-18T00:00:00Z",
+                    updated_at="2026-12-18T00:00:00Z",
+                )
+            )
+    manifest = AssetManifest(updated_at="2026-12-18T00:00:00Z", assets=recs)
+    (assets_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    composer = SceneComposer(test_config, manifest, assets_dir)
+
+    fmt = test_config.formats.get_format("moral_mini_story")
+    topic = TopicCandidate(
+        topic_key="shot_mix", title="Sharing Blocks", theme="Sharing", format_id="moral_mini_story"
+    )
+    draft, _ = MockLLMProvider().generate_script(
+        topic=topic,
+        format_cfg=fmt,
+        bible=test_config.character_bible,
+        audience=test_config.settings.audience,
+    )
+    shots_seen: set[str] = set()
+    for sc in draft.scenes:
+        va = composer.compose_scene(
+            sc,
+            script_title=draft.title,
+            output_path=tmp_path / f"scene_{sc.scene_number:02d}.png",
+            fallback_companions=("grumpo", "luna"),
+        )
+        layers = va.composition_details["layers"]
+        assert layers["speaker"]["bottom_y_ratio"] >= 0.68
+        shots_seen.add(str(layers["shot_type"]))
+    assert len(shots_seen) >= 3
+
+    # 5. Emotion prosody preserves exact clip duration + tone aliases + no verbatim Scene 1 hook
+    pcm = [int(round(12000 * (1 if (i % 40 < 20) else -1))) for i in range(4800)]
+    up_pcm = shift_pcm16_pitch(pcm, 1.5, sample_rate=24000, gain_scale=1.08)
+    assert len(up_pcm) == len(pcm) and max(abs(x) for x in up_pcm) > 5000
+    assert shape_text_for_emotion("Whoa.", "surprised") == "Whoa!"
+    mapped_gruff = map_emotion_to_pose(
+        "playfully gruff", allowed_emotions=("happy", "sad", "naughty_grin")
+    )
+    assert mapped_gruff == "naughty_grin"
+
+    bad_dup = draft.model_copy(
+        update={
+            "scenes": [
+                draft.scenes[0].model_copy(update={"line": draft.hook}),
+                *draft.scenes[1:],
+            ]
+        }
+    )
+    res_dup = validate_script_draft(bad_dup, topic=topic, config=test_config)
+    assert res_dup.passed is False
+    assert any("verbatim" in e.lower() for e in res_dup.hard_errors)

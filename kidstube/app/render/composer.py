@@ -10,6 +10,15 @@ from PIL import Image, ImageDraw, ImageOps
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.providers.mock_image import OUTLINE, load_storybook_font
+from app.render.props import (
+    apply_ground_stage_cushion,
+    build_reaction_badge,
+    draw_contact_shadow,
+    get_floor_y_ratio,
+    infer_prop_for_scene,
+    render_story_prop_sprite,
+    trim_sprite_rgba,
+)
 from app.schemas.config import CharacterProfile
 from app.schemas.pipeline import AssetManifest, AssetRecord, SceneLine, ScriptDraft, VisualAsset
 from app.scripts.parser import (
@@ -69,13 +78,75 @@ def infer_pose_for_scene(scene: SceneLine) -> str:
     return scene.emotion.strip().lower() if scene.emotion.strip() else "talking"
 
 
+def _select_reactive_listener_pose(speaker_emotion: str) -> str:
+    """Pick an emotionally responsive listener pose instead of a frozen smile."""
+    mapping = {
+        "naughty_grin": "surprised",
+        "surprised": "surprised",
+        "sad": "talking",
+        "talking": "talking",
+        "walking": "happy",
+        "happy": "happy",
+    }
+    return mapping.get(speaker_emotion, "happy")
+
+
+def _select_shot_type(
+    scene: SceneLine,
+    desired_pose: str,
+    secondary_id: str | None,
+) -> str:
+    """Alternate between 4 cinematic framing modes across story beats."""
+    idx = max(1, scene.scene_number)
+    low = scene.line.lower()
+    if idx == 1 or (desired_pose == "surprised" and idx % 3 == 1):
+        return "closeup_hero"
+    if any(
+        kw in low
+        for kw in (
+            "block",
+            "tower",
+            "muffin",
+            "crumb",
+            "soap",
+            "bubble",
+            "star",
+            "quiz",
+            "lantern",
+            "guess",
+            "3, 2, 1",
+        )
+    ) and (idx % 2 == 0 or secondary_id is None):
+        return "prop_spotlight"
+    if secondary_id is not None and idx % 2 == 1 and idx < 8:
+        return "reaction_cut"
+    if secondary_id is not None and idx >= 8:
+        return "team_wide"
+    return "prop_spotlight" if secondary_id is None else "reaction_cut"
+
+
+def _select_reaction_badge_kind(scene: SceneLine, desired_pose: str) -> str | None:
+    low = scene.line.lower()
+    if "3, 2, 1" in low or "count" in low and "?" in low:
+        return "countdown"
+    if "?" in scene.line:
+        return "surprise" if desired_pose == "surprised" else "question"
+    if desired_pose in {"surprised"}:
+        return "surprise"
+    if any(kw in low for kw in ("sing", "rhyme", "clap", "chant", "yay")):
+        return "music"
+    if scene.scene_number >= 7 or desired_pose == "happy":
+        return "sparkles"
+    return None
+
+
 def _fit_character_sprite(
     sprite: Image.Image,
     target_max_w: int,
     target_max_h: int,
     flip_horizontal: bool = False,
 ) -> Image.Image:
-    rgba = sprite.convert("RGBA")
+    rgba = trim_sprite_rgba(sprite)
     if flip_horizontal:
         rgba = ImageOps.mirror(rgba)
     scale = min(target_max_w / max(rgba.width, 1), target_max_h / max(rgba.height, 1))
@@ -264,7 +335,9 @@ class SceneComposer:
         )
         bg_abs_path = self._assets_dir / bg_rec.relative_path
         bg_img = Image.open(bg_abs_path)
+        floor_y_ratio = get_floor_y_ratio(bg_rec.name)
         canvas = _fit_background(bg_img, width=width, height=height).convert("RGBA")
+        canvas = apply_ground_stage_cushion(canvas, bg_rec.name, floor_y_ratio)
 
         desired_pose = infer_pose_for_scene(scene)
         primary_rec = self._select_character_pose(
@@ -273,45 +346,89 @@ class SceneComposer:
         secondary_id = self._detect_secondary_character(
             scene, primary_id=scene.speaker_id, fallback_candidates=fallback_companions
         )
+        shot_type = _select_shot_type(scene, desired_pose, secondary_id)
+        if shot_type == "closeup_hero":
+            secondary_id = None
+
+        prop_id = infer_prop_for_scene(
+            f"{script_title} {scene.location} {scene.line}",
+            scene_number=scene.scene_number,
+        )
+        prop_layer: dict[str, object] | None = None
+        if shot_type == "prop_spotlight":
+            prop_layer = {
+                "prop_id": prop_id,
+                "cx_ratio": 0.69,
+                "bottom_y_ratio": round(floor_y_ratio, 3),
+                "size_ratio": 0.25,
+            }
+
+        badge_kind = _select_reaction_badge_kind(scene, desired_pose)
+        reaction_badge_layer: dict[str, object] | None = (
+            {
+                "kind": badge_kind,
+                "cx_ratio": 0.68 if shot_type == "closeup_hero" else 0.43,
+                "y_ratio": 0.22 if shot_type == "closeup_hero" else 0.26,
+            }
+            if badge_kind is not None
+            else None
+        )
 
         placements: list[CharacterPlacement] = []
         listener_scale = float(self._config.settings.render.listener_scale_factor)
-        if secondary_id is None:
+        if shot_type == "closeup_hero":
             placements.append(
                 CharacterPlacement(
                     character_id=scene.speaker_id,
                     pose=primary_rec.pose or desired_pose,
                     asset_path=self._assets_dir / primary_rec.relative_path,
                     cx_ratio=0.45,
-                    bottom_y_ratio=0.63,
-                    max_height_ratio=0.44,
+                    bottom_y_ratio=round(min(0.73, floor_y_ratio + 0.025), 3),
+                    max_height_ratio=0.54,
                     flip_horizontal=(scene.scene_number % 2 == 0 and desired_pose == "walking"),
                 )
             )
             secondary_layer: dict[str, object] | None = None
+        elif secondary_id is None or shot_type == "prop_spotlight":
+            placements.append(
+                CharacterPlacement(
+                    character_id=scene.speaker_id,
+                    pose=primary_rec.pose or desired_pose,
+                    asset_path=self._assets_dir / primary_rec.relative_path,
+                    cx_ratio=0.29 if prop_layer is not None else 0.45,
+                    bottom_y_ratio=floor_y_ratio,
+                    max_height_ratio=0.47,
+                    flip_horizontal=False,
+                )
+            )
+            secondary_layer = None
         else:
+            react_pose = _select_reactive_listener_pose(desired_pose)
             sec_rec = self._select_character_pose(
-                secondary_id, "happy", scene_number=scene.scene_number
+                secondary_id, react_pose, scene_number=scene.scene_number
+            )
+            sec_scale = (
+                min(0.88, listener_scale + 0.08) if shot_type == "reaction_cut" else listener_scale
             )
             placements.append(
                 CharacterPlacement(
                     character_id=scene.speaker_id,
                     pose=primary_rec.pose or desired_pose,
                     asset_path=self._assets_dir / primary_rec.relative_path,
-                    cx_ratio=0.30,
-                    bottom_y_ratio=0.63,
-                    max_height_ratio=0.41,
+                    cx_ratio=0.28,
+                    bottom_y_ratio=floor_y_ratio,
+                    max_height_ratio=0.45,
                     flip_horizontal=False,
                 )
             )
             placements.append(
                 CharacterPlacement(
                     character_id=secondary_id,
-                    pose=sec_rec.pose or "happy",
+                    pose=sec_rec.pose or react_pose,
                     asset_path=self._assets_dir / sec_rec.relative_path,
-                    cx_ratio=0.65,
-                    bottom_y_ratio=0.61,
-                    max_height_ratio=round(0.41 * listener_scale, 3),
+                    cx_ratio=0.67,
+                    bottom_y_ratio=round(floor_y_ratio - 0.01, 3),
+                    max_height_ratio=round(0.45 * sec_scale, 3),
                     flip_horizontal=True,
                 )
             )
@@ -326,11 +443,11 @@ class SceneComposer:
                 "flip_horizontal": placements[1].flip_horizontal,
             }
 
-        # Keep bottom caption safe band clear for burned-in highlighted captions
-        caption_safe_top = int(height * 0.64)
-        for placement in placements:
+        # Seat characters & props directly on stage ground with contact shadows above safe captions
+        stage_floor_cap = int(height * 0.735)
+        for placement in reversed(placements):
             sprite = Image.open(placement.asset_path)
-            max_w = int(width * (0.68 if len(placements) == 1 else 0.45))
+            max_w = int(width * (0.76 if shot_type == "closeup_hero" else 0.46))
             max_h = int(height * placement.max_height_ratio)
             fitted = _fit_character_sprite(
                 sprite,
@@ -339,10 +456,43 @@ class SceneComposer:
                 flip_horizontal=placement.flip_horizontal,
             )
             paste_x = int(width * placement.cx_ratio) - fitted.width // 2
-            paste_x = max(20, min(width - fitted.width - 20, paste_x))
-            paste_y = min(int(height * placement.bottom_y_ratio), caption_safe_top) - fitted.height
-            paste_y = max(int(height * 0.10), paste_y)
+            paste_x = max(14, min(width - fitted.width - 14, paste_x))
+            anchor_bot = min(int(height * placement.bottom_y_ratio), stage_floor_cap)
+            draw_contact_shadow(
+                canvas,
+                cx=paste_x + fitted.width // 2,
+                ground_y=anchor_bot,
+                sprite_width=fitted.width,
+            )
+            paste_y = max(int(height * 0.10), anchor_bot - fitted.height)
             canvas.alpha_composite(fitted, dest=(paste_x, paste_y))
+
+        if prop_layer is not None:
+            prop_sz = max(64, int(round(width * float(str(prop_layer["size_ratio"])))))
+            prop_img = render_story_prop_sprite(
+                str(prop_layer["prop_id"]),
+                size=prop_sz,
+                assets_dir=self._assets_dir,
+            )
+            px = int(round(width * float(str(prop_layer["cx_ratio"])))) - prop_img.width // 2
+            raw_p_bot = int(round(height * float(str(prop_layer["bottom_y_ratio"]))))
+            p_bot = min(raw_p_bot, stage_floor_cap)
+            draw_contact_shadow(
+                canvas,
+                cx=px + prop_img.width // 2,
+                ground_y=p_bot,
+                sprite_width=prop_img.width,
+            )
+            p_top = max(int(height * 0.14), p_bot - prop_img.height)
+            canvas.alpha_composite(prop_img, dest=(px, p_top))
+
+        if reaction_badge_layer is not None:
+            b_img = build_reaction_badge(str(reaction_badge_layer["kind"]), width)
+            rb_cx = int(round(width * float(str(reaction_badge_layer["cx_ratio"]))))
+            rb_cy = int(round(height * float(str(reaction_badge_layer["y_ratio"]))))
+            bx = rb_cx - b_img.width // 2
+            by = rb_cy - b_img.height // 2
+            canvas.alpha_composite(b_img, dest=(max(12, bx), max(int(height * 0.10), by)))
 
         # Top speaker badge (cleanly inside top/right safe margins)
         draw = ImageDraw.Draw(canvas)
@@ -398,9 +548,14 @@ class SceneComposer:
                 "background_asset_id": bg_rec.asset_id,
                 "background_status": bg_rec.status,
                 "secondary_character_id": secondary_id,
+                "shot_type": shot_type,
+                "floor_y_ratio": floor_y_ratio,
                 "fallbacks": fallbacks,
                 "layers": {
+                    "background_id": bg_rec.name,
                     "background_path": str(bg_abs_path),
+                    "floor_y_ratio": floor_y_ratio,
+                    "shot_type": shot_type,
                     "speaker_name": speaker.name,
                     "speaker": {
                         "character_id": scene.speaker_id,
@@ -413,6 +568,8 @@ class SceneComposer:
                         "flip_horizontal": placements[0].flip_horizontal,
                     },
                     "secondary": secondary_layer,
+                    "prop": prop_layer,
+                    "reaction_badge": reaction_badge_layer,
                 },
             },
         )

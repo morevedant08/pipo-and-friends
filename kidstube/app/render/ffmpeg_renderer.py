@@ -27,6 +27,13 @@ from app.render.audio_metrics import (
 from app.render.bgm import generate_royalty_free_bgm, resolve_music_style
 from app.render.captions import CaptionOverlay, render_caption_overlays
 from app.render.composer import _fit_background, _fit_character_sprite
+from app.render.props import (
+    DEFAULT_FLOOR_Y_RATIO,
+    apply_ground_stage_cushion,
+    build_reaction_badge,
+    draw_contact_shadow,
+    render_story_prop_sprite,
+)
 from app.render.sfx import build_sfx_track, plan_sfx_cues
 from app.schemas.pipeline import (
     RenderResult,
@@ -535,9 +542,13 @@ def render_short_video(
     )
 
     bg_cache: dict[str, Image.Image] = {}
+    cushion_cache: dict[tuple[str, float], Image.Image] = {}
     speaker_sprite_cache: dict[tuple[str, bool, int, int], Image.Image] = {}
     listener_sprite_cache: dict[tuple[str, bool, int, int], Image.Image] = {}
     scaled_sprite_cache: dict[tuple[tuple[str, bool, int, int], int, int], Image.Image] = {}
+    prop_sprite_cache: dict[tuple[str, int], Image.Image] = {}
+    scaled_prop_cache: dict[tuple[str, int, int, int], Image.Image] = {}
+    reaction_cache: dict[str, Image.Image] = {}
     badge_cache: dict[str, tuple[Image.Image, int, int] | None] = {}
 
     def get_bg(path_str: str) -> Image.Image:
@@ -548,6 +559,34 @@ def render_short_video(
             buf = _fit_cover_overscan(raw_bg, width=width, height=height, overscan=1.12)
         bg_cache[path_str] = buf
         return buf
+
+    def get_stage_cushion(bg_id: str, floor_y: float) -> Image.Image | None:
+        if bg_id not in {"night_sky", "festive_courtyard"}:
+            return None
+        key = (bg_id, round(floor_y, 3))
+        cached = cushion_cache.get(key)
+        if cached is None:
+            blank = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            cached = apply_ground_stage_cushion(blank, bg_id, floor_y)
+            cushion_cache[key] = cached
+        return cached
+
+    def get_prop_base(prop_id: str, size_px: int) -> Image.Image:
+        key = (prop_id, size_px)
+        cached = prop_sprite_cache.get(key)
+        if cached is None:
+            cached = render_story_prop_sprite(
+                prop_id, size=size_px, assets_dir=config.assets_dir
+            )
+            prop_sprite_cache[key] = cached
+        return cached
+
+    def get_reaction_patch(kind: str) -> Image.Image:
+        cached = reaction_cache.get(kind)
+        if cached is None:
+            cached = build_reaction_badge(kind, width)
+            reaction_cache[kind] = cached
+        return cached
 
     def get_speaker_base(path_str: str, flip: bool, max_w: int, max_h: int) -> Image.Image:
         key = (path_str, flip, max_w, max_h)
@@ -598,7 +637,7 @@ def render_short_video(
 
     total_frames = max(1, int(round(total_duration * fps)))
     frame_envs = _extract_frame_envelopes(debug_voice_wav, fps=fps, total_frames=total_frames)
-    safe_caption_top = int(round(height * 0.64))
+    stage_floor_cap = int(round(height * 0.735))
     top_stage_floor = int(round(height * render_cfg.caption_safe_top_frac))
     trans_sec = max(0.0, float(render_cfg.scene_transition_sec))
     bob_amp = float(render_cfg.speaking_bob_px) * (height / 1920.0)
@@ -740,37 +779,105 @@ def render_short_video(
                         t_sec=t,
                     ).copy()
 
-                    # Listener (dimmed + slightly smaller, calm posture)
+                    bg_id = str(layers.get("background_id") or "")
+                    floor_y = float(layers.get("floor_y_ratio", DEFAULT_FLOOR_Y_RATIO))
+                    cushion = get_stage_cushion(bg_id, floor_y)
+                    if cushion is not None:
+                        frame_rgb.paste(cushion, (0, 0), cushion)
+
+                    # Listener (grounded shadow + subtle breath + reactive pose)
                     sec_info = layers.get("secondary")
                     sec_path_str = (
                         str(sec_info.get("asset_path", "")) if isinstance(sec_info, dict) else ""
                     )
                     if isinstance(sec_info, dict) and Path(sec_path_str).exists():
-                        sec_max_w = int(width * 0.44)
-                        sec_max_h = int(height * float(sec_info.get("max_height_ratio", 0.32)))
+                        sec_max_w = int(width * 0.45)
+                        sec_max_h = int(height * float(sec_info.get("max_height_ratio", 0.36)))
                         sec_flip = bool(sec_info.get("flip_horizontal", True))
                         sec_sprite = get_listener_base(
                             sec_path_str, sec_flip, sec_max_w, sec_max_h
                         )
-                        sec_cx = float(sec_info.get("cx_ratio", 0.65))
+                        sec_cx = float(sec_info.get("cx_ratio", 0.67))
                         sx = int(width * sec_cx) - sec_sprite.width // 2
                         sx = max(12, min(width - sec_sprite.width - 12, sx))
-                        sy = min(
-                            int(height * float(sec_info.get("bottom_y_ratio", 0.61))),
-                            safe_caption_top,
-                        ) - sec_sprite.height
-                        sy = max(top_stage_floor, sy)
+                        sec_ground = min(
+                            int(height * float(sec_info.get("bottom_y_ratio", floor_y - 0.01))),
+                            stage_floor_cap,
+                        )
+                        draw_contact_shadow(
+                            frame_rgb,
+                            cx=sx + sec_sprite.width // 2,
+                            ground_y=sec_ground,
+                            sprite_width=sec_sprite.width,
+                            opacity_scale=0.82,
+                        )
+                        sec_breath = int(round(math.sin(t * 2.4) * 3.0 * (height / 1920.0)))
+                        sy = max(top_stage_floor, sec_ground - sec_sprite.height + sec_breath)
                         frame_rgb.paste(sec_sprite, (sx, sy), sec_sprite)
 
-                    # Speaking character (bob + voice-RMS squash/stretch + sway + slide)
+                    # Story prop (pop-in bounce + grounded shadow right on stage floor)
+                    prop_info = layers.get("prop")
+                    if isinstance(prop_info, dict) and prop_info.get("prop_id"):
+                        p_id = str(prop_info["prop_id"])
+                        p_sz_frac = float(prop_info.get("size_ratio", 0.24))
+                        p_size = max(48, int(round(width * p_sz_frac)))
+                        p_base = get_prop_base(p_id, p_size)
+                        p_pop = (
+                            0.65 + 0.35 * (1.0 - (1.0 - local_t / 0.22) ** 3)
+                            if local_t < 0.22
+                            else 1.0 + 0.03 * math.sin(t * 4.2)
+                        )
+                        pw = max(12, ((int(round(p_base.width * p_pop)) + 1) // 4) * 4)
+                        ph = max(12, ((int(round(p_base.height * p_pop)) + 1) // 4) * 4)
+                        pkey = (p_id, p_size, pw, ph)
+                        anim_prop = scaled_prop_cache.get(pkey)
+                        if anim_prop is None:
+                            if len(scaled_prop_cache) > 250:
+                                scaled_prop_cache.clear()
+                            anim_prop = (
+                                p_base
+                                if abs(pw - p_base.width) <= 2
+                                else p_base.resize((pw, ph), Image.Resampling.BILINEAR)
+                            )
+                            scaled_prop_cache[pkey] = anim_prop
+                        p_cx = int(round(width * float(prop_info.get("cx_ratio", 0.68))))
+                        p_ground = min(
+                            int(round(height * float(prop_info.get("bottom_y_ratio", floor_y)))),
+                            stage_floor_cap,
+                        )
+                        p_bob = -abs(math.sin(t * 3.8)) * 6.0 * (height / 1920.0)
+                        draw_contact_shadow(
+                            frame_rgb,
+                            cx=p_cx,
+                            ground_y=p_ground,
+                            sprite_width=anim_prop.width,
+                            height_offset_px=p_bob,
+                            opacity_scale=0.90,
+                        )
+                        px_p = max(
+                            12,
+                            min(width - anim_prop.width - 12, p_cx - anim_prop.width // 2),
+                        )
+                        py_p = max(
+                            top_stage_floor, p_ground - anim_prop.height + int(round(p_bob))
+                        )
+                        frame_rgb.paste(anim_prop, (px_p, py_p), anim_prop)
+
+                    # Speaking character (bob, RMS squash/stretch, sway, live shadow)
                     sp_info = layers.get("speaker")
                     sp_path_str = (
                         str(sp_info.get("asset_path", "")) if isinstance(sp_info, dict) else ""
                     )
                     if isinstance(sp_info, dict) and Path(sp_path_str).exists():
+                        shot_mode = str(layers.get("shot_type") or "")
                         has_sec = sec_info is not None
-                        sp_max_w = int(width * (0.68 if not has_sec else 0.45))
-                        sp_max_h = int(height * float(sp_info.get("max_height_ratio", 0.42)))
+                        w_frac = (
+                            0.76
+                            if shot_mode == "closeup_hero"
+                            else (0.58 if not has_sec else 0.46)
+                        )
+                        sp_max_w = int(width * w_frac)
+                        sp_max_h = int(height * float(sp_info.get("max_height_ratio", 0.46)))
                         sp_flip = bool(sp_info.get("flip_horizontal", False))
                         sp_path = sp_path_str
                         sp_key = (sp_path, sp_flip, sp_max_w, sp_max_h)
@@ -810,15 +917,35 @@ def render_short_video(
 
                         sp_cx = float(sp_info.get("cx_ratio", 0.45))
                         anchor_x = int(width * sp_cx + sway_x) + slide_offset_x
-                        anchor_bot = min(
-                            int(height * float(sp_info.get("bottom_y_ratio", 0.63))),
-                            safe_caption_top,
-                        ) + int(round(bob_y))
-
+                        sp_ground = min(
+                            int(height * float(sp_info.get("bottom_y_ratio", floor_y))),
+                            stage_floor_cap,
+                        )
                         px = max(8, min(width - anim_sp.width - 8, anchor_x - anim_sp.width // 2))
+                        draw_contact_shadow(
+                            frame_rgb,
+                            cx=px + anim_sp.width // 2,
+                            ground_y=sp_ground,
+                            sprite_width=anim_sp.width,
+                            height_offset_px=bob_y,
+                        )
+                        anchor_bot = sp_ground + int(round(bob_y))
                         max_py = max(top_stage_floor - 20, height - anim_sp.height - 8)
                         py = max(top_stage_floor - 20, min(max_py, anchor_bot - anim_sp.height))
                         frame_rgb.paste(anim_sp, (px, py), anim_sp)
+
+                    # Comic reaction popup (`?!`, `?`, sparkles, music notes, countdown)
+                    rb_info = layers.get("reaction_badge")
+                    if isinstance(rb_info, dict) and rb_info.get("kind"):
+                        rb_patch = get_reaction_patch(str(rb_info["kind"]))
+                        rb_float = int(round(math.sin(t * 6.0) * 6.0 * (height / 1920.0)))
+                        rb_cx_px = int(round(width * float(rb_info.get("cx_ratio", 0.45))))
+                        rb_cy_px = int(round(height * float(rb_info.get("y_ratio", 0.24))))
+                        rbx = rb_cx_px - rb_patch.width // 2
+                        rby = rb_cy_px - rb_patch.height // 2 + rb_float
+                        rbx = max(8, min(width - rb_patch.width - 8, rbx))
+                        rby = max(top_stage_floor, min(stage_floor_cap - rb_patch.height, rby))
+                        frame_rgb.paste(rb_patch, (rbx, rby), rb_patch)
 
                     sp_name = str(layers.get("speaker_name") or "")
                     if sp_name:

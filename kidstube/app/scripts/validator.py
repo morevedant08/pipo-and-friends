@@ -438,6 +438,14 @@ def validate_script_draft(
                     "curious action.",
                 )
             )
+        if " ".join(first_scene.line.lower().split()) == " ".join(draft.hook.lower().split()):
+            tagged_errors.append(
+                (
+                    "hook_timing",
+                    "First scene line must NOT repeat the opening hook verbatim—advance the "
+                    "story reaction right away!",
+                )
+            )
         if len(draft.scenes) < min_scenes:
             tagged_errors.append(
                 (

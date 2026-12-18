@@ -38,6 +38,101 @@ MIN_SEC_PER_WORD = 0.09
 _DEFAULT_LANG_CODES = {"en": "a", "hi": "h", "es": "e", "pt": "p"}
 _EXPECTED_LOCAL_WEIGHTS = ("kokoro-v1_0.pth", "kokoro-v1_1-zh.pth")
 
+EMOTION_PROSODY: dict[str, tuple[float, float, float]] = {
+    # (speed_multiplier, pitch_semitones, energy_gain)
+    "surprised": (1.08, 1.4, 1.10),
+    "happy": (1.05, 0.8, 1.05),
+    "naughty_grin": (1.04, 0.6, 1.04),
+    "walking": (1.03, 0.4, 1.02),
+    "talking": (1.00, 0.0, 1.00),
+    "sad": (0.88, -1.3, 0.93),
+}
+
+
+def shape_text_for_emotion(text: str, emotion: str) -> str:
+    """Nudge trailing punctuation so Kokoro matches emotion without altering word counts."""
+    stripped = text.strip()
+    if not stripped:
+        return stripped
+    if emotion == "surprised" and stripped.endswith("."):
+        return stripped[:-1] + "!"
+    if emotion == "sad" and stripped.endswith(".") and not stripped.endswith("..."):
+        return stripped[:-1] + "..."
+    return stripped
+
+
+def shift_pcm16_pitch(
+    samples: list[int],
+    semitones: float,
+    *,
+    sample_rate: int = 24000,
+    gain_scale: float = 1.0,
+) -> list[int]:
+    """Shift pitch by `semitones` with Hann WSOLA phase-aligned grains, keeping duration."""
+    if not samples or (abs(semitones) < 0.05 and abs(gain_scale - 1.0) < 0.01):
+        return samples
+    if abs(semitones) < 0.05:
+        return [max(-32767, min(32767, int(round(s * gain_scale)))) for s in samples]
+
+    ratio = 2.0 ** (semitones / 12.0)
+    n_total = len(samples)
+    win = max(256, int(round(0.022 * sample_rate)))
+    if win % 2 == 1:
+        win += 1
+    hop = max(64, win // 2)
+    search_rad = max(24, int(round(0.003 * sample_rate)))
+    hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / float(win - 1))) for i in range(win)]
+
+    out = [0.0] * n_total
+    norm = [0.0] * n_total
+    half = win // 2
+
+    def _read_resampled(center_src: float, grain_out: list[float]) -> None:
+        for k in range(win):
+            src_pos = center_src + (k - half) * ratio
+            if 0.0 <= src_pos < n_total - 1:
+                i0 = int(src_pos)
+                frac = src_pos - i0
+                grain_out[k] = samples[i0] * (1.0 - frac) + samples[i0 + 1] * frac
+            elif 0.0 <= src_pos < n_total:
+                grain_out[k] = float(samples[n_total - 1])
+            else:
+                grain_out[k] = 0.0
+
+    grain = [0.0] * win
+    pos = 0
+    while pos < n_total:
+        target_center = float(pos + half)
+        best_center = target_center
+        if pos > 0 and norm[min(n_total - 1, pos + hop // 2)] > 1e-6:
+            best_corr = -1e18
+            ov_len = min(hop, n_total - pos)
+            for delta in range(-search_rad, search_rad + 1, 16):
+                c_pos = target_center + delta
+                corr = 0.0
+                for j in range(0, ov_len, 12):
+                    src_p = c_pos + (j - half) * ratio
+                    if 0 <= int(src_p) < n_total:
+                        corr += out[pos + j] * samples[int(src_p)]
+                if corr > best_corr:
+                    best_corr = corr
+                    best_center = c_pos
+        _read_resampled(best_center, grain)
+        for k in range(win):
+            dst = pos + k
+            if dst >= n_total:
+                break
+            w = hann[k]
+            out[dst] += grain[k] * w
+            norm[dst] += w * w
+        pos += hop
+
+    pcm_out: list[int] = []
+    for idx in range(n_total):
+        val = out[idx] / norm[idx] if norm[idx] > 1e-6 else float(samples[idx])
+        pcm_out.append(max(-32767, min(32767, int(round(val * gain_scale)))))
+    return pcm_out
+
 
 def _flatten_values(raw: Any) -> list[Any]:
     if isinstance(raw, list):
@@ -529,12 +624,13 @@ class KokoroTTSProvider(TTSProvider):
         lang_code = self.resolve_lang_code(script.language)
         pipeline = self._get_pipeline(lang_code)
 
-        # Ordered segments: Scene 0 (hook) + Scenes 1..N
-        segments: list[tuple[int, str, str]] = []
+        # Ordered segments: Scene 0 (hook) + Scenes 1..N with emotion prosody
+        segments: list[tuple[int, str, str, str]] = []
         hook_speaker_id = script.scenes[0].speaker_id if script.scenes else bible.characters[0].id
-        segments.append((0, hook_speaker_id, script.hook))
+        hook_emotion = script.scenes[0].emotion if script.scenes else "surprised"
+        segments.append((0, hook_speaker_id, script.hook, hook_emotion))
         for scene in script.scenes:
-            segments.append((scene.scene_number, scene.speaker_id, scene.line))
+            segments.append((scene.scene_number, scene.speaker_id, scene.line, scene.emotion))
 
         initial_samples = [0] * max(int(round(initial_silence_sec * self._sample_rate)), 0)
         combined_samples: list[int] = [*initial_samples]
@@ -548,20 +644,30 @@ class KokoroTTSProvider(TTSProvider):
         last_word_end = cursor_sec
         total_words = 0
 
-        for seg_idx, (scene_number, speaker_id, text) in enumerate(segments):
+        for seg_idx, (scene_number, speaker_id, text, seg_emotion) in enumerate(segments):
             char = bible.get_character(speaker_id)
             voice_id = self.resolve_voice_id(char, script.language)
-            speed = self.resolve_speed(char, multiplier=voice_speed_multiplier)
+            sp_mult, pitch_st, gain_mult = EMOTION_PROSODY.get(seg_emotion, (1.0, 0.0, 1.0))
+            base_spd = self.resolve_speed(char, multiplier=voice_speed_multiplier)
+            speed = round(max(0.72, min(1.30, base_spd * sp_mult)), 3)
             voice_ids_used.setdefault(speaker_id, voice_id)
             voice_speeds_used.setdefault(speaker_id, speed)
 
             seg_start = cursor_sec
+            shaped_text = shape_text_for_emotion(text, seg_emotion)
             line_samples, tokens, chunk_count = self._synthesize_line(
                 pipeline=pipeline,
-                text=text.strip(),
+                text=shaped_text,
                 voice_id=voice_id,
                 speed=speed,
             )
+            if abs(pitch_st) >= 0.05 or abs(gain_mult - 1.0) >= 0.01:
+                line_samples = shift_pcm16_pitch(
+                    line_samples,
+                    pitch_st,
+                    sample_rate=self._sample_rate,
+                    gain_scale=gain_mult,
+                )
             words = [w for w in text.strip().split() if w]
             total_words += len(words)
 

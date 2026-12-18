@@ -11,7 +11,15 @@ from typing import Any
 
 from app.schemas.pipeline import ScriptDraft, VoiceSynthesisResult
 
-SFX_CATALOG: tuple[str, ...] = ("pop", "whoosh", "giggle_chime", "boing")
+SFX_CATALOG: tuple[str, ...] = (
+    "pop",
+    "whoosh",
+    "giggle_chime",
+    "boing",
+    "gasp_spark",
+    "tick_countdown",
+    "confetti_fanfare",
+)
 
 
 def _clamp16(val: float) -> int:
@@ -62,6 +70,45 @@ def synthesize_sfx_samples(kind: str, sample_rate: int = 24000) -> list[int]:
                 out.append(_clamp16(0.48 * env * sig * 32767.0))
         return out
 
+    if kind == "gasp_spark":
+        # Light surprised intake shimmer + high sparkle ping
+        dur = 0.16
+        n = int(dur * sample_rate)
+        phase = 0.0
+        for i in range(n):
+            u = i / max(n - 1, 1)
+            freq = 440.0 + 620.0 * (u**1.2)
+            phase += 2.0 * math.pi * freq / sample_rate
+            env = math.sin(math.pi * u) ** 1.1
+            sig = 0.50 * math.sin(phase) + 0.25 * rng.uniform(-0.4, 0.4) * (1.0 - u)
+            out.append(_clamp16(0.48 * env * sig * 32767.0))
+        return out
+
+    if kind == "tick_countdown":
+        # Two crisp wooden clock ticks ("tick-tock") for interactive quiz thinking time
+        for pitch in (740.0, 560.0):
+            n_t = int(0.055 * sample_rate)
+            for i in range(n_t):
+                u = i / max(n_t - 1, 1)
+                env = math.exp(-10.0 * u)
+                sig = math.sin(2.0 * math.pi * pitch * (i / sample_rate))
+                out.append(_clamp16(0.55 * env * sig * 32767.0))
+            out.extend([0] * int(0.14 * sample_rate))
+        return out
+
+    if kind == "confetti_fanfare":
+        # Bright major chord victory arpeggio C5-E5-G5-C6
+        fanfare_notes = (523.25, 659.25, 783.99, 1046.5)
+        n_step = int(0.075 * sample_rate)
+        for idx_n, freq in enumerate(fanfare_notes):
+            for i in range(n_step):
+                u = i / max(n_step - 1, 1)
+                env = math.exp(-4.0 * u) * min(1.0, u / 0.08)
+                decay = 1.0 if idx_n < 3 else 0.9
+                sig = math.sin(2.0 * math.pi * freq * (i / sample_rate))
+                out.append(_clamp16(0.48 * decay * env * sig * 32767.0))
+        return out
+
     # boing
     dur = 0.20
     n = int(dur * sample_rate)
@@ -83,19 +130,38 @@ def plan_sfx_cues(script: ScriptDraft, voice: VoiceSynthesisResult) -> list[dict
         return cues
 
     scene_map = {s.scene_number: s for s in script.scenes}
-    # 1. Opening bright pop right at hook end / Scene 1 entry
+    # 1. Opening cue: gasp_spark on surprised opener, else crisp pop
     if len(timings) >= 2:
         t1 = max(0.05, float(timings[1].start_sec) - 0.14)
+        s1 = scene_map.get(timings[1].scene_number)
+        opener_kind = "gasp_spark" if (s1 and s1.emotion == "surprised") else "pop"
         cues.append(
             {
-                "kind": "pop",
+                "kind": opener_kind,
                 "time_sec": round(t1, 3),
                 "scene_number": timings[1].scene_number,
             }
         )
 
-    # 2. Gentle whoosh mid-story at a scene transition (~40% through)
-    if len(timings) >= 5:
+    # 2. Quiz countdown tick-tock OR mid-story whoosh
+    quiz_tick_added = False
+    if script.format_id == "quiz_time":
+        for t_seg in timings[2:-1]:
+            sc = scene_map.get(t_seg.scene_number)
+            if sc and ("?" in sc.line or "3, 2, 1" in sc.line or "guess" in sc.line.lower()):
+                t_q = max(0.2, float(t_seg.start_sec) - 0.16)
+                if all(abs(t_q - c["time_sec"]) >= 2.8 for c in cues):
+                    cues.append(
+                        {
+                            "kind": "tick_countdown",
+                            "time_sec": round(t_q, 3),
+                            "scene_number": sc.scene_number,
+                        }
+                    )
+                    quiz_tick_added = True
+                    break
+
+    if not quiz_tick_added and len(timings) >= 5:
         mid_idx = len(timings) // 2
         t_mid = max(0.2, float(timings[mid_idx].start_sec) - 0.16)
         cues.append(
@@ -106,7 +172,7 @@ def plan_sfx_cues(script: ScriptDraft, voice: VoiceSynthesisResult) -> list[dict
             }
         )
 
-    # 3. Boing or sparkle on the first funny/naughty/surprised scene transition after Scene 1
+    # 3. Boing on first naughty/mischief beat
     for t_seg in timings[2:-1]:
         sc = scene_map.get(t_seg.scene_number)
         if sc and sc.emotion in {"naughty_grin", "surprised"}:
@@ -121,13 +187,15 @@ def plan_sfx_cues(script: ScriptDraft, voice: VoiceSynthesisResult) -> list[dict
                 )
                 break
 
-    # 4. Giggle-like chime right as the resolution / say-along finale enters
+    # 4. Finale celebration chime/fanfare
     if len(timings) >= 3:
         last_t = max(0.5, float(timings[-1].start_sec) - 0.18)
         if all(abs(last_t - c["time_sec"]) >= 3.0 for c in cues):
             cues.append(
                 {
-                    "kind": "giggle_chime",
+                    "kind": "confetti_fanfare"
+                    if script.format_id in {"quiz_time", "festival_seasonal", "moral_mini_story"}
+                    else "giggle_chime",
                     "time_sec": round(last_t, 3),
                     "scene_number": timings[-1].scene_number,
                 }

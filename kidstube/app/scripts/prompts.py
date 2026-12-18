@@ -69,7 +69,7 @@ def build_script_prompt(
     cast_lines = [
         (
             f"  - `{c.id}` (**{c.name}**): {c.role}. Personality: {c.personality} "
-            f'Tone: {c.voice_style.tone}. Catchphrase: "{c.catchphrase}"'
+            f'Catchphrase: "{c.catchphrase}"'
         )
         for c in bible.characters
     ]

@@ -123,12 +123,12 @@ def render_caption_patch(
     safe_w = max(100, sx2 - sx1)
     scale = min(width / 1080.0, height / 1920.0)
 
-    banner_h = max(44, int(round(138 * scale)))
-    pill_h = max(18, int(round(46 * scale)))
-    gap_y = max(4, int(round(10 * scale)))
+    banner_h = max(36, int(round(104 * scale)))
+    pill_h = max(15, int(round(34 * scale)))
+    gap_y = max(2, int(round(5 * scale)))
 
-    # Place banner strictly inside [sy_top .. sy_bot] (above bottom 20% Shorts UI bar)
-    box_y2 = sy_bot - max(4, int(round(14 * scale)))
+    # Place sleek caption card near bottom safe limit (~0.705..0.778*H) so ground & shoes stay clear
+    box_y2 = sy_bot - max(4, int(round(8 * scale)))
     box_y1 = box_y2 - banner_h
     pill_y1 = box_y1 - gap_y - pill_h
     bbox = (sx1, pill_y1, sx2, box_y2)
@@ -138,11 +138,11 @@ def render_caption_patch(
     patch = Image.new("RGBA", (patch_w, patch_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(patch)
 
-    speaker_font_size = max(11, int(round(28 * scale)))
+    speaker_font_size = max(11, int(round(25 * scale)))
     speaker_font = load_storybook_font(speaker_font_size)
 
     # Fit word font size cleanly inside `safe_w` with generous high-contrast legibility
-    font_size = max(15, int(round(60 * scale)))
+    font_size = max(15, int(round(56 * scale)))
     caption_font = load_storybook_font(font_size)
     display_words = [w for w in words if w.strip()] or [""]
     pad_x_word = max(4, int(round(14 * scale)))
