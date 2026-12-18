@@ -560,3 +560,57 @@ class TopicPlanSummary(BaseModel):
     mix_weights: dict[str, float]
     category_counts: dict[str, int] = Field(default_factory=dict)
     selected: list[TopicCandidate] = Field(default_factory=list)
+
+
+class AnalyticsSyncSummary(BaseModel):
+    """Summary emitted by `kidstube analytics sync` or `kidstube analytics import-csv`."""
+
+    source: str
+    videos_checked: int
+    rows_upserted: int
+    warnings: list[str] = Field(default_factory=list)
+    synced_video_ids: list[int] = Field(default_factory=list)
+
+
+class OptimizerArmSummary(BaseModel):
+    """Single Beta-Bernoulli arm posterior for an attribute variant."""
+
+    arm_key: str
+    attribute_type: str
+    variant: str
+    alpha: float
+    beta: float
+    pulls: int
+    reward_sum: float
+    mean_reward: float
+
+
+class ExperimentRecord(BaseModel):
+    """Tracked A/B or bandit experiment across an attribute key."""
+
+    id: int
+    name: str
+    hypothesis: str
+    attribute_key: str
+    variant_a: str
+    variant_b: str
+    status: str
+    winner: str | None = None
+    variant_a_pulls: int = 0
+    variant_a_mean: float = 0.0
+    variant_b_pulls: int = 0
+    variant_b_mean: float = 0.0
+
+
+class AnalyticsReportSummary(BaseModel):
+    """Consolidated analytics, optimizer posteriors, and experiment summary."""
+
+    total_uploaded_videos: int
+    total_metric_rows: int
+    total_views: int
+    avg_pct_viewed: float
+    avg_pct_swiped_away: float
+    analytics_scope_granted: bool
+    top_videos: list[dict[str, Any]] = Field(default_factory=list)
+    arms: list[OptimizerArmSummary] = Field(default_factory=list)
+    experiments: list[ExperimentRecord] = Field(default_factory=list)

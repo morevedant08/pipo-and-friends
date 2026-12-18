@@ -1,4 +1,103 @@
-# Tracked candidate pool refreshed on Mac (`kidstube topics refresh --save-pool`)
-# so Kaggle batch runs can consume vetted trends offline without local DB access.
-updated_at: null
-candidates: []
+updated_at: '2026-12-18T16:39:05.205522+00:00'
+candidates:
+- topic_key: trend_fun_facts_about_animals_c45d8047
+  title: Fun Facts About Animals
+  theme: Simple, joyful age 4-7 science explanation about 'Fun Facts About Animals'
+    with Pipo and Luna.
+  format_id: fun_fact
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.8496
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: fun facts for kids
+    rank: 2
+    hook_type_hint: curiosity_question
+    country: US
+    raw_signal: fun facts for kids about animals
+- topic_key: trend_why_do_animals_need_food_f02e1bc2
+  title: Why Do Animals Need Food
+  theme: Simple, joyful age 4-7 science explanation about 'Why Do Animals Need Food'
+    with Pipo and Luna.
+  format_id: fun_fact
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.8464
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: why do animals
+    rank: 1
+    hook_type_hint: curiosity_question
+    country: US
+    raw_signal: why do animals need food
+- topic_key: trend_counting_rhymes_89d9c1a5
+  title: Counting Rhymes
+  theme: Bouncy sing-along mini rhyme teaching 'Counting Rhymes' for young kids.
+  format_id: rhyme_song
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.8464
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: counting rhyme for toddlers
+    rank: 1
+    hook_type_hint: singalong_hook
+    country: US
+    raw_signal: counting rhymes for toddlers
+- topic_key: trend_animal_quizzes_9eb84f85
+  title: Animal Quizzes
+  theme: Original playful kid quiz with Professor Hoot and Pipo exploring 'Animal
+    Quizzes'.
+  format_id: quiz_time
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.7996
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: animal quiz for kids
+    rank: 2
+    hook_type_hint: riddle_quiz
+    country: US
+    raw_signal: animal quizzes for kids
+- topic_key: trend_animal_trivia_804304e5
+  title: Animal Trivia
+  theme: Original playful kid quiz with Professor Hoot and Pipo exploring 'Animal
+    Trivia'.
+  format_id: quiz_time
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.7528
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: animal quiz for kids
+    rank: 3
+    hook_type_hint: riddle_quiz
+    country: US
+    raw_signal: animal trivia for kids
+- topic_key: trend_science_experiments_at_school_adb54e13
+  title: Science Experiments At School
+  theme: Simple, joyful age 4-7 science explanation about 'Science Experiments At
+    School' with Pipo and Luna.
+  format_id: fun_fact
+  category: trend_seasonal
+  source: youtube_suggest
+  language: en
+  score: 0.7496
+  status: candidate
+  rejection_reason: null
+  metadata:
+    stem: science experiments for kids
+    rank: 2
+    hook_type_hint: curiosity_question
+    country: US
+    raw_signal: science experiments for kids at school

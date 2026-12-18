@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipo &amp; Friends — Control Dashboard</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --ink: #1a2130;
+      --muted: #5a647a;
+      --accent: #2a9d8f;
+      --accent-dark: #21867a;
+      --blue: #2563eb;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+      --border: #dfe5ef;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .wrap { max-width: 1240px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 1.55rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .nav-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .nav-tab {
+      text-decoration: none;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 0.88rem;
+    }
+    .nav-tab.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+    }
+    .kpi-label { font-size: 0.78rem; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+    .kpi-val { font-size: 1.4rem; font-weight: 800; margin-top: 4px; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .panels {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(520px, 1fr));
+      gap: 16px;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel-full { grid-column: 1 / -1; }
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .panel-head h2 { margin: 0; font-size: 1.12rem; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-weight: 600;
+      font-size: 0.84rem;
+      cursor: pointer;
+      color: #fff;
+      background: var(--accent);
+    }
+    button:hover { opacity: 0.92; }
+    button.sec { background: #fff; color: var(--ink); border-color: var(--border); }
+    button.blue { background: var(--blue); }
+    button.green { background: var(--green); }
+    button.amber { background: var(--amber); }
+    button.red { background: var(--red); }
+    button.sm { padding: 4px 8px; font-size: 0.76rem; border-radius: 6px; }
+    input, select, textarea {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 0.86rem;
+      font-family: inherit;
+    }
+    .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .form-row input, .form-row select { flex: 1; min-width: 140px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td {
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid #edf1f7;
+      vertical-align: middle;
+    }
+    th { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      background: #eef2f7;
+      color: #334155;
+    }
+    .pill.ok { background: #dcfce7; color: #166534; }
+    .pill.warn { background: #fef3c7; color: #92400e; }
+    .pill.err { background: #fee2e2; color: #991b1b; }
+    .pill.pub { background: #dbeafe; color: #1e40af; }
+    .bar-wrap { width: 100px; height: 8px; background: #e8eef7; border-radius: 999px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .status-log {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .checkbox-label { display: flex; align-items: center; gap: 5px; font-size: 0.82rem; color: var(--muted); }
+    .scroll-table { max-height: 280px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Pipo &amp; Friends — Control Dashboard</h1>
+        <div class="subtitle" id="sub-status">Loading channel, YouTube API, trends, and optimizer status...</div>
+      </div>
+      <nav class="nav-tabs">
+        <a class="nav-tab active" href="/dashboard">Dashboard</a>
+        <a class="nav-tab" href="/review">Video Review</a>
+        <a class="nav-tab" href="/assets">Asset Library</a>
+      </nav>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Uploaded Shorts</div>
+        <div class="kpi-val" id="k-uploads">0</div>
+        <div class="kpi-sub" id="k-providers">providers: loading</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Total Views</div>
+        <div class="kpi-val" id="k-views">0</div>
+        <div class="kpi-sub" id="k-scope">analytics scope: checking</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Avg % Viewed</div>
+        <div class="kpi-val" id="k-pct">0%</div>
+        <div class="kpi-sub">Shorts watch retention</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Avg Swiped Away</div>
+        <div class="kpi-val" id="k-swiped">0%</div>
+        <div class="kpi-sub">Lower is better (&lt;30% top)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Guardrails</div>
+        <div class="kpi-val" id="k-guard">Private</div>
+        <div class="kpi-sub" id="k-kids">Made for Kids: true</div>
+      </div>
+    </section>
+
+    <section class="panels">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Operations &amp; Diagnostics</h2>
+          <div class="toolbar">
+            <button onclick="runYouTubeDoctor()">YouTube Doctor</button>
+            <button class="blue" onclick="checkKaggleStatus()">Kaggle Status</button>
+            <button class="sec" onclick="runMockVideo()">Run Local Mock Video</button>
+          </div>
+        </div>
+        <div id="ops-output" class="status-log">Ready. Click YouTube Doctor or Kaggle Status to inspect live state.</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>YouTube Studio CSV &amp; Analytics Sync</h2>
+          <div class="toolbar">
+            <button onclick="syncAnalytics(false)">Sync YouTube API</button>
+            <button class="blue" onclick="runOptimize()">Run Bandit Optimize</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <input type="file" id="csv-file" accept=".csv,text/csv" />
+          <button class="sec" onclick="uploadCsvFile()">Import Studio CSV</button>
+        </div>
+        <div id="sync-note" class="subtitle">Import YouTube Studio CSV exports here for exact Viewed vs Swiped Away + % Viewed metrics.</div>
+      </div>
+
+      <div class="panel panel-full">
+        <div class="panel-head">
+          <h2>Videos &amp; Guarded Publish Queue</h2>
+          <div class="toolbar">
+            <a class="nav-tab" href="/review">Open Full Video Player UI &rarr;</a>
+          </div>
+        </div>
+        <div class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>ID &amp; Title</th>
+                <th>Format / Hook</th>
+                <th>Review / Safety</th>
+                <th>YouTube</th>
+                <th>Views / Retention</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="videos-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Phase 5 Trend &amp; Topic Engine</h2>
+          <div class="toolbar">
+            <label class="checkbox-label"><input type="checkbox" id="opt-offline" /> Offline only</label>
+            <label class="checkbox-label"><input type="checkbox" id="opt-save-pool" checked /> Sync trend_pool.yaml</label>
+            <button onclick="refreshTopics()">Refresh Trends</button>
+            <button class="sec" onclick="loadPlan()">Preview Mix Plan</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <input type="text" id="t-title" placeholder="Custom topic title..." />
+          <input type="text" id="t-theme" placeholder="Short original lesson theme..." />
+          <select id="t-format">
+            <option value="fun_fact">fun_fact</option>
+            <option value="moral_mini_story">moral_mini_story</option>
+            <option value="quiz_time">quiz_time</option>
+            <option value="good_habits">good_habits</option>
+            <option value="rhyme_song">rhyme_song</option>
+            <option value="funny_moment">funny_moment</option>
+            <option value="festival_seasonal">festival_seasonal</option>
+          </select>
+          <button class="green" onclick="addTopic()">Add Topic</button>
+        </div>
+        <div id="plan-box" class="status-log" style="display:none;"></div>
+        <div class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Topic</th>
+                <th>Category / Source</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="topics-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Phase 6 Bandit Arms &amp; Experiments</h2>
+          <div class="toolbar">
+            <button class="sec" onclick="refreshAll()">Reload Data</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <input type="text" id="e-name" placeholder="Experiment name (e.g. quiz_vs_fact)" />
+          <select id="e-attr">
+            <option value="format_id">format_id</option>
+            <option value="hook_type">hook_type</option>
+            <option value="duration_bucket">duration_bucket</option>
+            <option value="music_style">music_style</option>
+            <option value="topic_category">topic_category</option>
+          </select>
+          <input type="text" id="e-va" placeholder="Variant A (e.g. quiz_time)" />
+          <input type="text" id="e-vb" placeholder="Variant B (e.g. fun_fact)" />
+          <button class="blue" onclick="createExperiment()">Start A/B</button>
+        </div>
+        <div class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Dimension / Variant</th>
+                <th>Pulls</th>
+                <th>Alpha / Beta</th>
+                <th>Posterior Mean</th>
+              </tr>
+            </thead>
+            <tbody id="arms-tbody"></tbody>
+          </table>
+        </div>
+        <div class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Experiment</th>
+                <th>Variant A vs B</th>
+                <th>Status / Winner</th>
+              </tr>
+            </thead>
+            <tbody id="exp-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text == null ? '' : String(text);
+      return div.innerHTML;
+    }
+    function logOps(obj) {
+      const el = document.getElementById('ops-output');
+      el.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+    }
+    async function apiJson(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({ detail: res.statusText }));
+      if (!res.ok) {
+        throw new Error(data.detail || JSON.stringify(data));
+      }
+      return data;
+    }
+    async function refreshAll() {
+      try {
+        const [health, summary, reviewItems, topics] = await Promise.all([
+          apiJson('/health'),
+          apiJson('/analytics/summary'),
+          apiJson('/review/items'),
+          apiJson('/topics?limit=30'),
+        ]);
+        document.getElementById('sub-status').textContent =
+          `Channel: ${health.channel} | LLM=${health.providers.llm} | TTS=${health.providers.tts} | Image=${health.providers.image} | YouTube=${health.providers.youtube}`;
+        document.getElementById('k-providers').textContent =
+          `youtube=${health.providers.youtube}`;
+        document.getElementById('k-guard').textContent =
+          health.publish_guardrails.default_privacy_status;
+        document.getElementById('k-kids').textContent =
+          `Made for Kids: ${health.publish_guardrails.self_declared_made_for_kids}`;
+
+        document.getElementById('k-uploads').textContent = summary.total_uploaded_videos;
+        document.getElementById('k-views').textContent = summary.total_views.toLocaleString();
+        document.getElementById('k-pct').textContent = `${summary.avg_pct_viewed.toFixed(1)}%`;
+        document.getElementById('k-swiped').textContent = `${summary.avg_pct_swiped_away.toFixed(1)}%`;
+        document.getElementById('k-scope').textContent =
+          summary.analytics_scope_granted ? 'yt-analytics scope: active' : 'scope: video stats / CSV fallback';
+
+        renderVideos(reviewItems, summary.top_videos);
+        renderTopics(topics);
+        renderArms(summary.arms);
+        renderExperiments(summary.experiments);
+      } catch (err) {
+        logOps('Refresh failed: ' + err.message);
+      }
+    }
+    function renderVideos(reviewItems, topVideos) {
+      const byId = {};
+      for (const v of topVideos) byId[v.video_id] = v;
+      const tbody = document.getElementById('videos-tbody');
+      tbody.innerHTML = '';
+      for (const item of reviewItems) {
+        const st = byId[item.video_id] || {};
+        const ytLink = item.upload_url
+          ? `<a href="${escapeHtml(item.upload_url)}" target="_blank" rel="noopener">${escapeHtml(item.youtube_video_id || 'Watch')}</a>`
+          : '-';
+        const ytBadge = item.upload_status === 'uploaded_public'
+          ? `<span class="pill pub">Public</span> ${ytLink}`
+          : item.upload_status === 'uploaded_private'
+          ? `<span class="pill ok">Private</span> ${ytLink}`
+          : item.upload_status === 'scheduled'
+          ? `<span class="pill warn">Scheduled</span> ${ytLink}`
+          : `<span class="pill">Not uploaded</span>`;
+        const revPill = `<span class="pill ${item.review_status === 'approved' ? 'ok' : item.review_status === 'rejected' ? 'err' : 'warn'}">${escapeHtml(item.review_status)}</span>` +
+          (item.is_mock ? ' <span class="pill err">MOCK</span>' : '') +
+          (item.safety_flagged && !item.safety_cleared ? ' <span class="pill warn">FLAGGED</span>' : '');
+        const metricsTxt = st.views != null
+          ? `${st.views} views &middot; ${st.pct_viewed}%` + (st.pct_swiped_away > 0 ? ` &middot; swiped ${st.pct_swiped_away}%` : '')
+          : '-';
+        const canApprove = !item.is_mock && item.review_status !== 'approved';
+        const canPublish = !item.is_mock && !item.youtube_video_id;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><strong>#${item.video_id}</strong> ${escapeHtml(item.title)}</td>
+          <td>${escapeHtml(item.format_id)} (${item.duration_sec.toFixed(1)}s)</td>
+          <td>${revPill}</td>
+          <td>${ytBadge}</td>
+          <td>${metricsTxt}</td>
+          <td class="toolbar">
+            ${canApprove ? `<button class="sm green" onclick="approveVideo(${item.video_id}, ${Boolean(item.safety_flagged && !item.safety_cleared)})">Approve</button>` : ''}
+            ${canPublish ? `<button class="sm sec" onclick="publishVideo(${item.video_id}, true, false)">Dry-Run</button>` : ''}
+            ${canPublish && item.review_status === 'approved' ? `<button class="sm blue" onclick="publishVideo(${item.video_id}, false, false)">Upload Private</button>` : ''}
+            ${canPublish && item.review_status === 'approved' ? `<button class="sm amber" onclick="publishVideo(${item.video_id}, false, true)">Upload Public</button>` : ''}
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+    function renderTopics(topics) {
+      const tbody = document.getElementById('topics-tbody');
+      tbody.innerHTML = '';
+      for (const t of topics) {
+        const stCls = t.status === 'candidate' ? 'ok' : t.status === 'selected' ? 'pub' : 'err';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><strong>${Number(t.score).toFixed(2)}</strong></td>
+          <td><strong>#${t.id}</strong> ${escapeHtml(t.title)}</td>
+          <td>${escapeHtml(t.category)} &middot; ${escapeHtml(t.source)} (${escapeHtml(t.format_id)})</td>
+          <td><span class="pill ${stCls}">${escapeHtml(t.status)}</span></td>
+          <td class="toolbar">
+            ${t.status !== 'candidate' ? `<button class="sm green" onclick="setTopic(${t.id}, 'approve')">Approve</button>` : ''}
+            ${t.status !== 'rejected' ? `<button class="sm red" onclick="setTopic(${t.id}, 'reject')">Reject</button>` : ''}
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+    function renderArms(arms) {
+      const tbody = document.getElementById('arms-tbody');
+      tbody.innerHTML = '';
+      if (!arms.length) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No optimizer arms updated yet. Sync metrics and click Run Bandit Optimize.</td></tr>';
+        return;
+      }
+      for (const a of arms) {
+        const pct = Math.round(a.mean_reward * 100);
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="pill">${escapeHtml(a.attribute_type)}</span> <strong>${escapeHtml(a.variant)}</strong></td>
+          <td>${a.pulls}</td>
+          <td>${a.alpha.toFixed(2)} / ${a.beta.toFixed(2)}</td>
+          <td><div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>${a.mean_reward.toFixed(3)}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+    function renderExperiments(exps) {
+      const tbody = document.getElementById('exp-tbody');
+      tbody.innerHTML = '';
+      if (!exps.length) {
+        tbody.innerHTML = '<tr><td colspan="3" style="color:var(--muted);">No active experiments. Create one above to test variants.</td></tr>';
+        return;
+      }
+      for (const e of exps) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><strong>${escapeHtml(e.name)}</strong> (${escapeHtml(e.attribute_key)})</td>
+          <td>${escapeHtml(e.variant_a)}: ${e.variant_a_mean.toFixed(3)} (${e.variant_a_pulls}) vs ${escapeHtml(e.variant_b)}: ${e.variant_b_mean.toFixed(3)} (${e.variant_b_pulls})</td>
+          <td><span class="pill ${e.winner ? 'ok' : 'warn'}">${escapeHtml(e.status)}${e.winner ? ' -> Winner: ' + escapeHtml(e.winner) : ''}</span></td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+    async function runYouTubeDoctor() {
+      try { logOps(await apiJson('/dashboard/youtube-doctor')); } catch (e) { logOps(e.message); }
+    }
+    async function checkKaggleStatus() {
+      try { logOps(await apiJson('/dashboard/kaggle-status')); } catch (e) { logOps(e.message); }
+    }
+    async function runMockVideo() {
+      try { logOps(await apiJson('/runs/mock', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' })); refreshAll(); } catch (e) { logOps(e.message); }
+    }
+    async function approveVideo(videoId, isFlagged) {
+      try {
+        await apiJson(`/review/${videoId}/approve`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ notes: 'Approved via dashboard', clear_safety_flag: isFlagged }),
+        });
+        refreshAll();
+      } catch (e) { alert(e.message); }
+    }
+    async function publishVideo(videoId, dryRun, isPublic) {
+      if (!dryRun && isPublic && !confirm(`Upload Video #${videoId} publicly as Made for Kids?`)) return;
+      try {
+        const res = await apiJson(`/publish/${videoId}`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ dry_run: dryRun, public: isPublic }),
+        });
+        logOps(res);
+        refreshAll();
+      } catch (e) { logOps('Publish refused: ' + e.message); alert(e.message); }
+    }
+    async function refreshTopics() {
+      try {
+        const offline = document.getElementById('opt-offline').checked;
+        const savePool = document.getElementById('opt-save-pool').checked;
+        logOps(await apiJson(`/topics/refresh?offline=${offline}&save_pool=${savePool}`, { method: 'POST' }));
+        refreshAll();
+      } catch (e) { logOps(e.message); }
+    }
+    async function loadPlan() {
+      try {
+        const plan = await apiJson('/topics/plan?n=6');
+        const box = document.getElementById('plan-box');
+        box.style.display = 'block';
+        box.textContent = JSON.stringify(plan, null, 2);
+      } catch (e) { logOps(e.message); }
+    }
+    async function addTopic() {
+      try {
+        const title = document.getElementById('t-title').value;
+        const theme = document.getElementById('t-theme').value;
+        const format_id = document.getElementById('t-format').value;
+        logOps(await apiJson('/topics/add', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ title, theme, format_id, category: 'trend_seasonal' }),
+        }));
+        document.getElementById('t-title').value = '';
+        document.getElementById('t-theme').value = '';
+        refreshAll();
+      } catch (e) { alert(e.message); }
+    }
+    async function setTopic(topicId, action) {
+      try { await apiJson(`/topics/${topicId}/${action}`, { method: 'POST' }); refreshAll(); } catch (e) { alert(e.message); }
+    }
+    async function syncAnalytics(offlineMock) {
+      try {
+        logOps(await apiJson('/analytics/sync', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ offline_mock: offlineMock }),
+        }));
+        refreshAll();
+      } catch (e) { logOps(e.message); }
+    }
+    async function uploadCsvFile() {
+      const input = document.getElementById('csv-file');
+      if (!input.files || !input.files.length) { alert('Choose a Studio CSV file first.'); return; }
+      const text = await input.files[0].text();
+      try {
+        const res = await apiJson('/analytics/import-csv', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ csv_text: text }),
+        });
+        logOps(res);
+        document.getElementById('sync-note').textContent = `Imported ${res.rows_upserted} metric row(s) from CSV.`;
+        refreshAll();
+      } catch (e) { logOps(e.message); }
+    }
+    async function runOptimize() {
+      try { logOps(await apiJson('/analytics/optimize', { method: 'POST' })); refreshAll(); } catch (e) { logOps(e.message); }
+    }
+    async function createExperiment() {
+      try {
+        logOps(await apiJson('/analytics/experiments', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({
+            name: document.getElementById('e-name').value,
+            attribute_key: document.getElementById('e-attr').value,
+            variant_a: document.getElementById('e-va').value,
+            variant_b: document.getElementById('e-vb').value,
+            hypothesis: 'Created from dashboard',
+          }),
+        }));
+        document.getElementById('e-name').value = '';
+        refreshAll();
+      } catch (e) { alert(e.message); }
+    }
+    refreshAll();
+  </script>
+</body>
+</html>

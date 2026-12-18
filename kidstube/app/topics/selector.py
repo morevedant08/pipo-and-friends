@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analytics.optimizer import get_optimizer_arm_scores
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
 from app.db.models import Script, Topic
@@ -236,11 +237,16 @@ def _pick_distinct_candidate(
     used_formats: set[str],
     used_keys: set[str],
     config: ConfigBundle,
+    bandit_format_scores: dict[str, float] | None = None,
+    bandit_hook_scores: dict[str, float] | None = None,
 ) -> TopicCandidate | None:
     if not options:
         return None
     threshold = config.settings.topics.dedup_similarity_threshold
     all_refs = [*recent_refs, *selected_refs]
+    explore_w = float(config.settings.analytics.bandit_explore_weight)
+    fmt_scores = bandit_format_scores or {}
+    hook_scores = bandit_hook_scores or {}
 
     def _rank_key(cand: TopicCandidate) -> tuple[int, int, int, int, float, float]:
         base_id = str((cand.metadata or {}).get("seed_id") or cand.title.lower())
@@ -267,7 +273,13 @@ def _pick_distinct_candidate(
         else:
             source_tier = 1
         fmt_pen = 1 if cand.format_id in used_formats else 0
-        return (used_key_pen, dup_pen, source_tier, fmt_pen, round(max_sim, 3), -float(cand.score))
+        hook_key = str((cand.metadata or {}).get("hook_type_hint") or "")
+        bandit_bonus = (
+            fmt_scores.get(cand.format_id, 0.5) * 0.6
+            + hook_scores.get(hook_key, 0.5) * 0.4
+        )
+        priority = float(cand.score) + explore_w * bandit_bonus
+        return (used_key_pen, dup_pen, source_tier, fmt_pen, round(max_sim, 3), -round(priority, 4))
 
     return min(options, key=_rank_key)
 
@@ -315,6 +327,12 @@ def select_batch_topics(
         if c.status == "candidate" and c.category == "trend_seasonal"
     ]
     festival_trends = _collect_festival_candidates(config) if include_live_festivals else []
+
+    bandit_fmt: dict[str, float] = {}
+    bandit_hook: dict[str, float] = {}
+    if session is not None and config.settings.analytics.use_optimizer_in_selection:
+        bandit_fmt = get_optimizer_arm_scores(session, "format_id", sample=True)
+        bandit_hook = get_optimizer_arm_scores(session, "hook_type", sample=True)
 
     selected: list[TopicCandidate] = []
     selected_refs: list[tuple[str, str]] = []
@@ -370,6 +388,8 @@ def select_batch_topics(
                 used_formats=used_formats,
                 used_keys=used_keys,
                 config=config,
+                bandit_format_scores=bandit_fmt,
+                bandit_hook_scores=bandit_hook,
             )
 
         if chosen is None and cat == "experiment":
@@ -416,6 +436,8 @@ def select_batch_topics(
                 used_formats=used_formats,
                 used_keys=used_keys,
                 config=config,
+                bandit_format_scores=bandit_fmt,
+                bandit_hook_scores=bandit_hook,
             )
 
         assert chosen is not None

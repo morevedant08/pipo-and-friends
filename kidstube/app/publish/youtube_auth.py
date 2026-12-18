@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,10 +19,15 @@ from app.db.models import Upload
 
 logger = get_logger(__name__)
 
-# Minimal upload + read-only channel/status inspection scopes (strictly Phase 4 only)
+# Minimal upload + read-only channel/status inspection scopes (strictly Phase 4 default)
 YOUTUBE_SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
+)
+YOUTUBE_ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
+YOUTUBE_SCOPES_WITH_ANALYTICS: tuple[str, ...] = (
+    *YOUTUBE_SCOPES,
+    YOUTUBE_ANALYTICS_SCOPE,
 )
 
 _OAUTH_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -120,6 +125,7 @@ def run_oauth_local_flow(
     flow_factory: Callable[..., Any] | None = None,
     port: int = 0,
     open_browser: bool = True,
+    include_analytics: bool = False,
 ) -> Path:
     """Execute Installed-App / Desktop OAuth flow and save token to `~/.kidstube/youtube/`."""
     secret_path, token_path = resolve_oauth_paths(config)
@@ -139,8 +145,9 @@ def run_oauth_local_flow(
         _, _, _, installed_flow_cls, _ = _import_google_auth_deps()
         flow_factory = installed_flow_cls.from_client_secrets_file
 
-    flow = flow_factory(str(secret_path), scopes=list(YOUTUBE_SCOPES))
-    logger.info("Starting Desktop OAuth browser flow for YouTube scopes: %s", list(YOUTUBE_SCOPES))
+    requested_scopes = list(YOUTUBE_SCOPES_WITH_ANALYTICS if include_analytics else YOUTUBE_SCOPES)
+    flow = flow_factory(str(secret_path), scopes=requested_scopes)
+    logger.info("Starting Desktop OAuth browser flow for YouTube scopes: %s", requested_scopes)
     try:
         creds = flow.run_local_server(
             port=port,
@@ -170,6 +177,7 @@ def load_valid_credentials(
     credentials_factory: Callable[..., Any] | None = None,
     request_factory: Callable[..., Any] | None = None,
     allow_refresh: bool = True,
+    scopes: Sequence[str] | None = None,
 ) -> Any:
     """Load OAuth credentials from token file, refreshing cleanly and surfacing expiry guidance."""
     _secret_path, token_path = resolve_oauth_paths(config)
@@ -187,7 +195,8 @@ def load_valid_credentials(
     else:
         refresh_err_cls = Exception
 
-    creds = credentials_factory(str(token_path), scopes=list(YOUTUBE_SCOPES))
+    target_scopes = list(scopes) if scopes is not None else list(YOUTUBE_SCOPES)
+    creds = credentials_factory(str(token_path), scopes=target_scopes)
     if getattr(creds, "valid", False):
         return creds
 
@@ -229,6 +238,38 @@ def build_youtube_service(
         _, _, _, _, discovery_build = _import_google_auth_deps()
         service_builder = discovery_build
     return service_builder("youtube", "v3", credentials=creds, cache_discovery=False)
+
+
+def token_has_analytics_scope(config: ConfigBundle) -> bool:
+    """Return True if the stored OAuth token includes `yt-analytics.readonly`."""
+    import json
+
+    _secret_path, token_path = resolve_oauth_paths(config)
+    if not token_path.exists():
+        return False
+    try:
+        data = json.loads(token_path.read_text(encoding="utf-8"))
+        scopes = data.get("scopes") or []
+        return YOUTUBE_ANALYTICS_SCOPE in scopes
+    except Exception:
+        return False
+
+
+def build_youtube_analytics_service(
+    config: ConfigBundle,
+    *,
+    service_builder: Callable[..., Any] | None = None,
+    credentials: Any | None = None,
+) -> Any:
+    """Construct an authenticated YouTube Analytics API v2 client (`yt-analytics.readonly`)."""
+    creds = credentials or load_valid_credentials(
+        config,
+        scopes=[*YOUTUBE_SCOPES, YOUTUBE_ANALYTICS_SCOPE],
+    )
+    if service_builder is None:
+        _, _, _, _, discovery_build = _import_google_auth_deps()
+        service_builder = discovery_build
+    return service_builder("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
 
 
 def get_authenticated_channel(

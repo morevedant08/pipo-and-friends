@@ -196,6 +196,27 @@ kidstube topics reject 12
 
 To push curated trends to Kaggle batch runs, commit `config/trend_pool.yaml` before `kidstube kaggle push --mode batch`.
 
+### 7. Phase 6 Analytics, Bandit Optimizer & Control Dashboard (`dashboard`, `analytics`)
+
+Launch the unified Mac web control center at `http://127.0.0.1:8000/dashboard` (linked with `/review` and `/assets`) to manage topics/trends, analytics syncing, Studio CSV imports, A/B experiments, Bandit Optimizer arms, diagnostics, and guarded publishing in one place:
+
+```bash
+# Start unified Control Dashboard (/dashboard, /review, /assets):
+kidstube dashboard
+# Or: kidstube review
+
+# Optional: grant yt-analytics.readonly for YouTube Analytics API v2 reports (or use Studio CSV):
+kidstube youtube auth --analytics
+
+# Sync views/retention, import Studio CSV exports, update Thompson-sampling posteriors, & report:
+kidstube analytics sync
+kidstube analytics import-csv path/to/studio_export.csv
+kidstube analytics optimize
+kidstube analytics report
+kidstube analytics experiment create --name fact_vs_rhyme --attribute format_id --variant-a fun_fact --variant-b rhyme_song
+kidstube analytics experiment evaluate
+```
+
 ---
 
 ## Testing

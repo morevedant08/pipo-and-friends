@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import ConfigBundle
 from app.core.logging import get_logger
-from app.db.models import RenderJob, SafetyResult, Script, Upload, Video
+from app.db.models import ContentAttribute, RenderJob, SafetyResult, Script, Upload, Video
 from app.providers.base import YouTubeProvider
 from app.providers.factory import build_providers
 from app.publish.review_queue import (
@@ -447,7 +447,13 @@ def publish_approved_videos(
             upload.youtube_video_id = yt_vid
             upload.external_video_id = yt_vid
             upload.url = vid_url
-            upload.uploaded_at = datetime.now(UTC)
+            now_utc = datetime.now(UTC)
+            upload.uploaded_at = now_utc
+            attr_row = session.scalar(
+                select(ContentAttribute).where(ContentAttribute.video_id == video.id)
+            )
+            if attr_row is not None:
+                attr_row.posting_hour_utc = (scheduled_dt or now_utc).hour
             published_count += 1
 
         meta = dict(upload.metadata_json or {})

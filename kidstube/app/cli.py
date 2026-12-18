@@ -9,6 +9,13 @@ from pathlib import Path
 
 import uvicorn
 
+from app.analytics.ingest import import_studio_csv, ingest_youtube_analytics
+from app.analytics.optimizer import (
+    build_analytics_report,
+    create_experiment,
+    evaluate_experiments,
+    sync_optimizer_state,
+)
 from app.core.config import ConfigBundle, load_config
 from app.core.logging import setup_logging
 from app.db.session import create_db_engine, create_session_factory, init_db
@@ -406,6 +413,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print auth URL instead of opening browser automatically",
     )
+    yt_auth.add_argument(
+        "--analytics",
+        action="store_true",
+        help="Also request yt-analytics.readonly scope for Phase 6 analytics ingestion",
+    )
 
     yt_whoami = yt_sub.add_parser(
         "whoami",
@@ -497,6 +509,50 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["evergreen", "trend_seasonal", "experiment"],
     )
     topics_add.add_argument("--hook-type", dest="hook_type_hint", default=None)
+
+    dash_cmd = sub.add_parser(
+        "dashboard",
+        help="Launch the unified local Mac web control dashboard (/dashboard, /review, /assets)",
+    )
+    dash_cmd.add_argument("--host", default="127.0.0.1")
+    dash_cmd.add_argument("--port", type=int, default=8000)
+
+    analytics_cmd = sub.add_parser(
+        "analytics",
+        help="Phase 6: ingest YouTube/Studio metrics, run bandit optimizer, and evaluate A/B tests",
+    )
+    an_sub = analytics_cmd.add_subparsers(dest="analytics_action", required=True)
+
+    an_sync = an_sub.add_parser("sync", help="Fetch metrics from YouTube Analytics/Data API")
+    an_sync.add_argument("--days", type=int, default=None)
+    an_sync.add_argument("--offline-mock", action="store_true")
+    an_sync.add_argument("--json", dest="as_json", action="store_true")
+
+    an_csv = an_sub.add_parser("import-csv", help="Import a YouTube Studio Analytics CSV export")
+    an_csv.add_argument("csv_path", help="Path to YouTube Studio CSV file")
+    an_csv.add_argument("--country", default="ALL")
+    an_csv.add_argument("--json", dest="as_json", action="store_true")
+
+    an_opt = an_sub.add_parser("optimize", help="Update Beta posteriors + evaluate experiments")
+    an_opt.add_argument("--json", dest="as_json", action="store_true")
+
+    an_rep = an_sub.add_parser("report", help="Print performance summary and optimizer weights")
+    an_rep.add_argument("--json", dest="as_json", action="store_true")
+
+    an_exp = an_sub.add_parser("experiment", help="Create or evaluate A/B attribute experiments")
+    exp_sub = an_exp.add_subparsers(dest="exp_action", required=True)
+    exp_create = exp_sub.add_parser("create", help="Register a new attribute A/B experiment")
+    exp_create.add_argument("--name", required=True)
+    exp_create.add_argument("--attribute", dest="attribute_key", required=True)
+    exp_create.add_argument("--variant-a", required=True)
+    exp_create.add_argument("--variant-b", required=True)
+    exp_create.add_argument("--hypothesis", default="")
+
+    exp_list = exp_sub.add_parser("list", help="List experiments with current arm means")
+    exp_list.add_argument("--json", dest="as_json", action="store_true")
+
+    exp_eval = exp_sub.add_parser("evaluate", help="Evaluate experiments and crown winners")
+    exp_eval.add_argument("--json", dest="as_json", action="store_true")
     return parser
 
 
@@ -512,6 +568,7 @@ def _run_youtube_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
                 config,
                 port=int(args.port),
                 open_browser=not bool(args.no_browser),
+                include_analytics=bool(args.analytics),
             )
             print(f"YouTube OAuth succeeded. Token saved securely (0600) at: {token_path}")
             return 0
@@ -729,6 +786,129 @@ def _run_topics_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
     return 1
 
 
+def _run_analytics_cli(args: argparse.Namespace, config: ConfigBundle) -> int:
+    engine = create_db_engine(config.env.database_url)
+    init_db(engine)
+    SessionLocal = create_session_factory(engine)
+    action = args.analytics_action
+
+    with SessionLocal() as session:
+        if action == "sync":
+            try:
+                sync_res = ingest_youtube_analytics(
+                    config,
+                    session,
+                    days=args.days,
+                    offline_mock=bool(args.offline_mock),
+                )
+            except YouTubeAuthError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            if args.as_json:
+                print(sync_res.model_dump_json(indent=2))
+            else:
+                print(
+                    f"=== kidstube analytics sync ({sync_res.source}) ===\n"
+                    f"Checked: {sync_res.videos_checked} | Upserted rows: {sync_res.rows_upserted}"
+                )
+                for w in sync_res.warnings:
+                    print(f"  [WARN] {w}")
+            return 0
+
+        if action == "import-csv":
+            try:
+                csv_res = import_studio_csv(
+                    session,
+                    Path(args.csv_path),
+                    country_code=args.country,
+                )
+            except FileNotFoundError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            if args.as_json:
+                print(csv_res.model_dump_json(indent=2))
+            else:
+                print(
+                    f"=== kidstube analytics import-csv ===\n"
+                    f"Rows checked: {csv_res.videos_checked} | Upserted: {csv_res.rows_upserted}"
+                )
+                for w in csv_res.warnings:
+                    print(f"  [WARN] {w}")
+            return 0
+
+        if action == "optimize":
+            arms = sync_optimizer_state(session, config)
+            exps = evaluate_experiments(session, config)
+            payload = {
+                "arms": [a.model_dump() for a in arms],
+                "experiments": [e.model_dump() for e in exps],
+            }
+            if args.as_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"=== kidstube analytics optimize ({len(arms)} arm(s)) ===")
+                for a in arms[:15]:
+                    print(
+                        f"  - {a.arm_key:32s} pulls={a.pulls:2d} "
+                        f"mean={a.mean_reward:.3f} (a={a.alpha:.2f}, b={a.beta:.2f})"
+                    )
+            return 0
+
+        if action == "report":
+            report = build_analytics_report(session, config)
+            if args.as_json:
+                print(report.model_dump_json(indent=2))
+            else:
+                print(
+                    f"=== kidstube analytics report ===\n"
+                    f"Uploaded: {report.total_uploaded_videos} | Views: {report.total_views} | "
+                    f"Avg viewed: {report.avg_pct_viewed:.1f}% | "
+                    f"Avg swiped: {report.avg_pct_swiped_away:.1f}% | "
+                    f"Analytics scope: {report.analytics_scope_granted}"
+                )
+                for vid in report.top_videos[:10]:
+                    print(
+                        f"  - #{vid['video_id']} '{vid['title']}' views={vid['views']} "
+                        f"viewed={vid['pct_viewed']}% reward={vid['reward']}"
+                    )
+            return 0
+
+        if action == "experiment":
+            exp_action = args.exp_action
+            if exp_action == "create":
+                try:
+                    rec = create_experiment(
+                        session,
+                        name=args.name,
+                        hypothesis=args.hypothesis,
+                        attribute_key=args.attribute_key,
+                        variant_a=args.variant_a,
+                        variant_b=args.variant_b,
+                    )
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    return 1
+                print(rec.model_dump_json(indent=2))
+                return 0
+            if exp_action in {"list", "evaluate"}:
+                recs = evaluate_experiments(session, config)
+                if args.as_json:
+                    print(json.dumps([r.model_dump() for r in recs], indent=2))
+                else:
+                    if not recs:
+                        print("No experiments recorded yet.")
+                    for r in recs:
+                        print(
+                            f"#{r.id} '{r.name}' ({r.attribute_key}): "
+                            f"{r.variant_a}={r.variant_a_mean:.3f}({r.variant_a_pulls}) vs "
+                            f"{r.variant_b}={r.variant_b_mean:.3f}({r.variant_b_pulls}) -> "
+                            f"status={r.status} winner={r.winner}"
+                        )
+                return 0
+
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -830,7 +1010,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(items, indent=2))
                 return 0
 
-        print(f"Starting lightweight Mac Review UI at http://{args.host}:{args.port}/review")
+        print(
+            f"Starting lightweight Mac Review & Control UI at "
+            f"http://{args.host}:{args.port}/dashboard (and /review, /assets)"
+        )
+        uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
+        return 0
+
+    if args.command == "dashboard":
+        print(
+            f"Starting Pipo & Friends Control Dashboard at "
+            f"http://{args.host}:{args.port}/dashboard (and /review, /assets)"
+        )
         uvicorn.run("app.api.main:app", host=args.host, port=args.port, reload=False)
         return 0
 
@@ -1069,6 +1260,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "topics":
         return _run_topics_cli(args, config)
+
+    if args.command == "analytics":
+        return _run_analytics_cli(args, config)
 
     parser.print_help()
     return 1

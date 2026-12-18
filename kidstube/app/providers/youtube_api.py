@@ -13,6 +13,7 @@ from app.core.logging import get_logger
 from app.providers.base import YouTubeProvider
 from app.publish.youtube_auth import (
     YouTubeAuthError,
+    build_youtube_analytics_service,
     build_youtube_service,
     scrub_oauth_secrets,
 )
@@ -109,6 +110,8 @@ class YouTubeAPIProvider(YouTubeProvider):
         *,
         service: Any | None = None,
         service_factory: Callable[[ConfigBundle], Any] | None = None,
+        analytics_service: Any | None = None,
+        analytics_service_factory: Callable[[ConfigBundle], Any] | None = None,
         media_upload_cls: Any | None = None,
         http_error_cls: type[Exception] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -116,10 +119,25 @@ class YouTubeAPIProvider(YouTubeProvider):
         self._config = config
         self._service = service
         self._service_factory = service_factory
+        self._analytics_service = analytics_service
+        self._analytics_service_factory = analytics_service_factory
         self._media_upload_cls = media_upload_cls
         self._http_error_cls = http_error_cls
         self._sleep_fn = sleep_fn
         self.last_resumable_uri: str | None = None
+
+    @property
+    def has_injected_analytics_service(self) -> bool:
+        return self._analytics_service is not None or self._analytics_service_factory is not None
+
+    def _get_analytics_service(self) -> Any:
+        if self._analytics_service is not None:
+            return self._analytics_service
+        if self._analytics_service_factory is not None:
+            self._analytics_service = self._analytics_service_factory(self._config)
+        else:
+            self._analytics_service = build_youtube_analytics_service(self._config)
+        return self._analytics_service
 
     @property
     def provider_name(self) -> str:
@@ -349,19 +367,133 @@ class YouTubeAPIProvider(YouTubeProvider):
             )
         return rows
 
-    def fetch_analytics(self, external_video_id: str) -> dict[str, Any]:
-        """Basic video statistics lookup (expanded in Phase 6 analytics ingestion)."""
+    def fetch_basic_statistics(self, video_ids: list[str]) -> list[dict[str, Any]]:
+        """Batch-query `videos.list(part='statistics')` using `youtube.readonly` scope."""
+        cleaned = [vid.strip() for vid in video_ids if vid and vid.strip()]
+        if not cleaned:
+            return []
         service = self._get_service()
-        resp = (
-            service.videos()
-            .list(part="statistics", id=external_video_id)
-            .execute()
+        out: list[dict[str, Any]] = []
+        for idx in range(0, len(cleaned), 50):
+            chunk = cleaned[idx : idx + 50]
+            resp = service.videos().list(part="statistics", id=",".join(chunk)).execute()
+            for item in resp.get("items") or []:
+                vid = str(item.get("id") or "")
+                stats = item.get("statistics") or {}
+                out.append(
+                    {
+                        "youtube_video_id": vid,
+                        "views": int(stats.get("viewCount", 0) or 0),
+                        "likes": int(stats.get("likeCount", 0) or 0),
+                        "comments": int(stats.get("commentCount", 0) or 0),
+                    }
+                )
+        return out
+
+    def fetch_youtube_analytics_daily(
+        self,
+        video_ids: list[str],
+        *,
+        start_date: str,
+        end_date: str,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Query YouTube Analytics API v2 `reports().query` per video and day."""
+        cleaned = [vid.strip() for vid in video_ids if vid and vid.strip()]
+        if not cleaned:
+            return [], []
+        analytics = self._get_analytics_service()
+        rows_out: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        metrics_full = (
+            "views,engagedViews,averageViewDuration,averageViewPercentage,"
+            "subscribersGained,shares"
         )
-        items = list(resp.get("items") or [])
-        stats = (items[0].get("statistics") or {}) if items else {}
+        metrics_core = (
+            "views,averageViewDuration,averageViewPercentage,subscribersGained,shares"
+        )
+
+        for idx in range(0, len(cleaned), 50):
+            chunk = cleaned[idx : idx + 50]
+            metric_spec = metrics_full
+            try:
+                resp = (
+                    analytics.reports()
+                    .query(
+                        ids="channel==MINE",
+                        startDate=start_date,
+                        endDate=end_date,
+                        metrics=metric_spec,
+                        dimensions="day,video",
+                        filters=f"video=={','.join(chunk)}",
+                        sort="day",
+                    )
+                    .execute()
+                )
+            except Exception as exc:
+                if "engagedviews" in str(exc).lower():
+                    metric_spec = metrics_core
+                    resp = (
+                        analytics.reports()
+                        .query(
+                            ids="channel==MINE",
+                            startDate=start_date,
+                            endDate=end_date,
+                            metrics=metric_spec,
+                            dimensions="day,video",
+                            filters=f"video=={','.join(chunk)}",
+                            sort="day",
+                        )
+                        .execute()
+                    )
+                    warnings.append(
+                        "YouTube Analytics API omitted engagedViews; used core metrics."
+                    )
+                else:
+                    raise
+
+            headers = [
+                str(col.get("name", ""))
+                for col in (resp.get("columnHeaders") or [])
+                if isinstance(col, dict)
+            ]
+            for raw_row in resp.get("rows") or []:
+                if not isinstance(raw_row, (list, tuple)) or len(raw_row) != len(headers):
+                    continue
+                mapped = dict(zip(headers, raw_row, strict=True))
+                views = int(mapped.get("views", 0) or 0)
+                engaged = mapped.get("engagedViews")
+                subs = float(mapped.get("subscribersGained", 0) or 0.0)
+                subs_per_1k = round((subs / views) * 1000.0, 2) if views > 0 else 0.0
+                pct_swiped = 0.0
+                if engaged is not None and views > 0:
+                    engaged_i = max(0, min(views, int(engaged)))
+                    pct_swiped = round((1.0 - (engaged_i / views)) * 100.0, 2)
+                rows_out.append(
+                    {
+                        "youtube_video_id": str(mapped.get("video", "")),
+                        "metric_date": str(mapped.get("day", end_date)),
+                        "country_code": "ALL",
+                        "views": views,
+                        "avg_view_duration_sec": round(
+                            float(mapped.get("averageViewDuration", 0.0) or 0.0), 2
+                        ),
+                        "pct_viewed": round(
+                            float(mapped.get("averageViewPercentage", 0.0) or 0.0), 2
+                        ),
+                        "pct_swiped_away": pct_swiped,
+                        "subs_gained_per_1k": subs_per_1k,
+                        "shares": int(mapped.get("shares", 0) or 0),
+                    }
+                )
+        return rows_out, warnings
+
+    def fetch_analytics(self, external_video_id: str) -> dict[str, Any]:
+        """Basic video statistics lookup across YouTube Data API v3."""
+        stats_rows = self.fetch_basic_statistics([external_video_id])
+        views = int(stats_rows[0]["views"]) if stats_rows else 0
         return {
             "external_video_id": external_video_id,
-            "views": int(stats.get("viewCount", 0) or 0),
+            "views": views,
             "avg_view_duration_sec": 0.0,
             "pct_viewed": 0.0,
             "pct_swiped_away": 0.0,

@@ -225,3 +225,18 @@ storage:
   artifacts_dir: "artifacts"
   data_dir: "data"
   assets_dir: "assets"
+
+analytics:
+  lookback_days: 14
+  min_views_for_update: 20
+  target_pct_viewed: 95.0
+  views_baseline_scale: 500
+  use_optimizer_in_selection: true
+  bandit_explore_weight: 0.25
+  experiment_min_samples: 3
+  experiment_min_uplift: 0.08
+  reward_weights:
+    pct_viewed: 0.40
+    hook_hold: 0.35
+    engagement: 0.15
+    views_bonus: 0.10

@@ -103,6 +103,9 @@ Then run the verification -> dry-run -> private upload sequence:
 ```bash
 # 3. Sign in via browser Desktop OAuth flow (writes ~/.kidstube/youtube/token.json with chmod 600)
 kidstube youtube auth
+# Optional: also grant yt-analytics.readonly for Phase 6 analytics ingestion
+# (enable "YouTube Analytics API" in Google Cloud Library first):
+# kidstube youtube auth --analytics
 
 # 4. Verify connected YouTube channel matches "Pipo & Friends"
 kidstube youtube whoami

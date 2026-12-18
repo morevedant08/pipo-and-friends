@@ -319,6 +319,29 @@ class PublishSettings(BaseModel):
         return value
 
 
+class RewardWeightsConfig(BaseModel):
+    """Weights shaping the Phase 6 Shorts bandit reward score."""
+
+    pct_viewed: float = Field(default=0.40, ge=0.0, le=1.0)
+    hook_hold: float = Field(default=0.35, ge=0.0, le=1.0)
+    engagement: float = Field(default=0.15, ge=0.0, le=1.0)
+    views_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
+
+
+class AnalyticsSettings(BaseModel):
+    """Settings for Phase 6 analytics ingestion, reward calculation, and bandit optimization."""
+
+    lookback_days: int = Field(default=14, ge=1, le=365)
+    min_views_for_update: int = Field(default=20, ge=0, le=100000)
+    target_pct_viewed: float = Field(default=95.0, ge=10.0, le=200.0)
+    views_baseline_scale: int = Field(default=500, ge=10, le=1000000)
+    use_optimizer_in_selection: bool = True
+    bandit_explore_weight: float = Field(default=0.25, ge=0.0, le=1.0)
+    experiment_min_samples: int = Field(default=3, ge=1, le=100)
+    experiment_min_uplift: float = Field(default=0.08, ge=0.0, le=1.0)
+    reward_weights: RewardWeightsConfig = Field(default_factory=RewardWeightsConfig)
+
+
 class StorageSettings(BaseModel):
     artifacts_dir: str = "artifacts"
     data_dir: str = "data"
@@ -366,4 +389,5 @@ class SettingsConfig(BaseModel):
     render: RenderSettings
     safety: SafetySettings
     publish: PublishSettings
+    analytics: AnalyticsSettings = Field(default_factory=AnalyticsSettings)
     storage: StorageSettings

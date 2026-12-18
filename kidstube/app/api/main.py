@@ -1,4 +1,4 @@
-"""FastAPI server exposing health, config inspection, review queue UI, and mock runs."""
+"""FastAPI server exposing unified dashboard UI, review queue, assets, topics, and analytics."""
 
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
@@ -12,20 +12,35 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analytics.ingest import import_studio_csv_text, ingest_youtube_analytics
+from app.analytics.optimizer import (
+    build_analytics_report,
+    create_experiment,
+    evaluate_experiments,
+    sync_optimizer_state,
+)
 from app.core.config import ConfigBundle, load_config
 from app.core.logging import setup_logging
 from app.db.models import Video
 from app.db.session import create_db_engine, create_session_factory, get_session, init_db
 from app.pipeline.runner import run_mock_pipeline
+from app.publish.kaggle_fetch import get_kaggle_kernel_status
+from app.publish.publisher import PublishRefusedError, publish_approved_videos
 from app.publish.review_queue import (
     MockVideoError,
     clear_video_safety_flag,
     list_review_items,
     set_review_decision,
 )
+from app.publish.youtube_auth import YouTubeAuthError, run_youtube_doctor
 from app.schemas.pipeline import AssetDecisionResult, MockRunSummary, ReviewDecisionResult
 from app.topics.selector import select_batch_topics
-from app.topics.trends import list_topic_records, refresh_trend_candidates
+from app.topics.trends import (
+    add_manual_topic,
+    list_topic_records,
+    refresh_trend_candidates,
+    set_topic_status,
+)
 from app.visuals.assets import (
     approve_asset,
     list_asset_records,
@@ -47,6 +62,49 @@ class ReviewActionRequest(BaseModel):
 
     notes: str = ""
     clear_safety_flag: bool = False
+
+
+class ManualTopicRequest(BaseModel):
+    """Request body for adding a custom curated candidate topic."""
+
+    title: str
+    theme: str
+    format_id: str
+    category: str = "trend_seasonal"
+    hook_type_hint: str | None = None
+
+
+class AnalyticsSyncRequest(BaseModel):
+    """Optional parameters for triggering YouTube analytics sync."""
+
+    days: int | None = None
+    offline_mock: bool = False
+
+
+class AnalyticsCsvRequest(BaseModel):
+    """JSON wrapper carrying YouTube Studio Analytics CSV text."""
+
+    csv_text: str
+    country_code: str = "ALL"
+
+
+class ExperimentCreateRequest(BaseModel):
+    """Request body to register a new attribute A/B experiment."""
+
+    name: str
+    attribute_key: str
+    variant_a: str
+    variant_b: str
+    hypothesis: str = ""
+
+
+class PublishActionRequest(BaseModel):
+    """Request body for guarded video publishing from dashboard/API."""
+
+    dry_run: bool = True
+    public: bool = False
+    schedule_at: str | None = None
+    daily_cap_override: int | None = None
 
 
 def get_config_dep(request: Request) -> ConfigBundle:
@@ -97,7 +155,7 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
             "status": "ok",
             "channel": bundle.settings.channel.name,
             "codename": bundle.settings.channel.codename,
-            "phase": 4,
+            "phase": 6,
             "providers": {
                 "llm": bundle.effective_llm_provider,
                 "tts": bundle.effective_tts_provider,
@@ -113,6 +171,138 @@ def create_app(config: ConfigBundle | None = None) -> FastAPI:
     @app.get("/characters")
     def list_characters(bundle: ConfigDep) -> dict[str, Any]:
         return bundle.character_bible.model_dump()
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard_ui(bundle: ConfigDep) -> HTMLResponse:
+        ui_path = bundle.root_dir / "review" / "dashboard.html"
+        if not ui_path.exists():
+            raise HTTPException(status_code=404, detail="Dashboard UI template not found.")
+        return HTMLResponse(ui_path.read_text(encoding="utf-8"))
+
+    @app.get("/dashboard/youtube-doctor")
+    def dashboard_youtube_doctor(bundle: ConfigDep, db: DbDep) -> dict[str, Any]:
+        return run_youtube_doctor(bundle, session=db)
+
+    @app.get("/dashboard/kaggle-status")
+    def dashboard_kaggle_status(bundle: ConfigDep) -> dict[str, Any]:
+        try:
+            return get_kaggle_kernel_status(bundle).model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/analytics/summary")
+    def analytics_summary(bundle: ConfigDep, db: DbDep) -> dict[str, Any]:
+        return build_analytics_report(db, bundle).model_dump()
+
+    @app.post("/analytics/sync")
+    def analytics_sync(
+        bundle: ConfigDep,
+        db: DbDep,
+        payload: AnalyticsSyncRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or AnalyticsSyncRequest()
+        try:
+            return ingest_youtube_analytics(
+                bundle,
+                db,
+                days=req.days,
+                offline_mock=req.offline_mock,
+            ).model_dump()
+        except (YouTubeAuthError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/analytics/import-csv")
+    def analytics_import_csv(
+        db: DbDep,
+        payload: AnalyticsCsvRequest,
+    ) -> dict[str, Any]:
+        if not payload.csv_text.strip():
+            raise HTTPException(status_code=400, detail="csv_text cannot be empty.")
+        return import_studio_csv_text(
+            db,
+            payload.csv_text,
+            country_code=payload.country_code,
+        ).model_dump()
+
+    @app.post("/analytics/optimize")
+    def analytics_optimize(bundle: ConfigDep, db: DbDep) -> dict[str, Any]:
+        arms = sync_optimizer_state(db, bundle)
+        experiments = evaluate_experiments(db, bundle)
+        return {
+            "arms": [a.model_dump() for a in arms],
+            "experiments": [e.model_dump() for e in experiments],
+        }
+
+    @app.post("/analytics/experiments")
+    def analytics_create_experiment(
+        db: DbDep,
+        payload: ExperimentCreateRequest,
+    ) -> dict[str, Any]:
+        try:
+            return create_experiment(
+                db,
+                name=payload.name,
+                hypothesis=payload.hypothesis,
+                attribute_key=payload.attribute_key,
+                variant_a=payload.variant_a,
+                variant_b=payload.variant_b,
+            ).model_dump()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/topics/add")
+    def add_topic_endpoint(
+        bundle: ConfigDep,
+        db: DbDep,
+        payload: ManualTopicRequest,
+    ) -> dict[str, Any]:
+        try:
+            return add_manual_topic(
+                bundle,
+                db,
+                title=payload.title,
+                theme=payload.theme,
+                format_id=payload.format_id,
+                category=payload.category,
+                hook_type_hint=payload.hook_type_hint,
+            )
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/topics/{topic_id}/approve")
+    def approve_topic_endpoint(topic_id: int, db: DbDep) -> dict[str, Any]:
+        try:
+            return set_topic_status(db, topic_id, "candidate")
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/topics/{topic_id}/reject")
+    def reject_topic_endpoint(topic_id: int, db: DbDep) -> dict[str, Any]:
+        try:
+            return set_topic_status(db, topic_id, "rejected")
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/publish/{video_id}")
+    def publish_video_endpoint(
+        video_id: int,
+        bundle: ConfigDep,
+        db: DbDep,
+        payload: PublishActionRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or PublishActionRequest()
+        try:
+            return publish_approved_videos(
+                config=bundle,
+                session=db,
+                video_id=video_id,
+                dry_run=req.dry_run,
+                schedule_at=req.schedule_at,
+                public=req.public,
+                daily_cap_override=req.daily_cap_override,
+            ).model_dump()
+        except (MockVideoError, PublishRefusedError, YouTubeAuthError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/formats")
     def list_formats(bundle: ConfigDep) -> dict[str, Any]:
