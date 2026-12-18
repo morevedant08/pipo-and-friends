@@ -116,6 +116,8 @@ def _derive_upload_status(upload: Upload) -> str:
     if yt_id or upload.uploaded_at is not None:
         if upload.publish_at is not None or upload.scheduled_for is not None:
             return "scheduled"
+        if upload.privacy_status == "public":
+            return "uploaded_public"
         return "uploaded_private"
     meta = upload.metadata_json if isinstance(upload.metadata_json, dict) else {}
     if meta.get("last_upload_status") == "skipped_phase_1":

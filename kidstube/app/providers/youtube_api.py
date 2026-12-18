@@ -145,11 +145,17 @@ class YouTubeAPIProvider(YouTubeProvider):
 
     def upload_video(self, request: UploadRequest) -> UploadResult:
         """Perform chunked resumable `videos.insert` upload with retries, thumbnail, & captions."""
-        if request.privacy_status != "private":
+        is_explicit_public = bool(
+            request.allow_explicit_public and request.privacy_status == "public"
+        )
+        if request.privacy_status != "private" and not is_explicit_public:
             raise ValueError("Refusing non-private upload in YouTubeAPIProvider.")
+        if request.scheduled_publish_at is not None and request.privacy_status != "private":
+            raise ValueError("Scheduled uploads with publishAt must stay 'private'.")
         if not request.self_declared_made_for_kids:
             raise ValueError("Refusing upload without self_declared_made_for_kids=True.")
 
+        target_privacy: str = "public" if is_explicit_public else "private"
         video_file = Path(request.video_path)
         if not video_file.exists():
             raise FileNotFoundError(f"Video artifact missing: {video_file}")
@@ -161,14 +167,15 @@ class YouTubeAPIProvider(YouTubeProvider):
             tags=request.tags,
             language=request.language or pub.default_language,
             category_id=request.category_id or pub.category_id,
-            privacy_status="private",
+            privacy_status=target_privacy,
+            allow_public=is_explicit_public,
             self_declared_made_for_kids=True,
             contains_synthetic_media=request.contains_synthetic_media,
             scheduled_publish_at=request.scheduled_publish_at,
         )
         # Re-assert strict guardrails even if api_body was caller-supplied
         body.setdefault("status", {})
-        body["status"]["privacyStatus"] = "private"
+        body["status"]["privacyStatus"] = target_privacy
         body["status"]["selfDeclaredMadeForKids"] = True
         body["status"]["containsSyntheticMedia"] = bool(request.contains_synthetic_media)
 
@@ -283,15 +290,18 @@ class YouTubeAPIProvider(YouTubeProvider):
                     logger.warning("%s", msg)
                     warnings.append(msg)
 
-        status_label: str = (
-            "scheduled" if request.scheduled_publish_at is not None else "uploaded_private"
-        )
+        if request.scheduled_publish_at is not None:
+            status_label = "scheduled"
+        elif is_explicit_public:
+            status_label = "uploaded_public"
+        else:
+            status_label = "uploaded_private"
         return UploadResult(
             external_video_id=yt_video_id,
             youtube_video_id=yt_video_id,
             url=video_url,
             status=status_label,  # type: ignore[arg-type]
-            privacy_status="private",
+            privacy_status="public" if is_explicit_public else "private",
             publish_at=request.scheduled_publish_at,
             self_declared_made_for_kids=True,
             synthetic_media_flag=bool(request.contains_synthetic_media),

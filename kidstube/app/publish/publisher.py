@@ -56,6 +56,8 @@ def build_safe_upload_request(
     language: str,
     config: ConfigBundle,
     *,
+    privacy_status: str = "private",
+    allow_public: bool = False,
     scheduled_publish_at: datetime | None = None,
     video_sha256: str | None = None,
 ) -> UploadRequest:
@@ -68,6 +70,8 @@ def build_safe_upload_request(
         hashtags=hashtags,
         language=language,
         config=config,
+        privacy_status=privacy_status,
+        allow_public=allow_public,
         scheduled_publish_at=scheduled_publish_at,
         video_sha256=video_sha256,
     )
@@ -257,6 +261,7 @@ def _enforce_single_video_guardrails(
     upload: Upload,
     config: ConfigBundle,
     *,
+    public: bool = False,
     scheduled_dt: datetime | None,
 ) -> tuple[UploadRequest, str]:
     providers = resolve_video_providers(session, video, upload)
@@ -287,6 +292,8 @@ def _enforce_single_video_guardrails(
         hashtags=script.hashtags_json if script else ["#PipoAndFriends", "#Shorts"],
         language=video.language,
         config=config,
+        privacy_status="public" if public else "private",
+        allow_public=public,
         scheduled_publish_at=scheduled_dt,
         video_sha256=video_sha256,
     )
@@ -308,6 +315,8 @@ def publish_approved_videos(
     *,
     dry_run: bool = False,
     schedule_at: str | datetime | None = None,
+    public: bool = False,
+    daily_cap_override: int | None = None,
 ) -> PublishBatchSummary:
     """Validate every guardrail and upload approved videos (or print exact body in `--dry-run`)."""
     scheduled_dt: datetime | None = None
@@ -315,6 +324,12 @@ def publish_approved_videos(
         scheduled_dt = parse_schedule_utc(schedule_at)
     elif isinstance(schedule_at, datetime):
         scheduled_dt = parse_schedule_utc(schedule_at.isoformat())
+
+    if public and scheduled_dt is not None:
+        raise PublishRefusedError(
+            "Cannot combine --public with --schedule; scheduled uploads stay 'private' "
+            "until publishAt."
+        )
 
     if not config.settings.publish.self_declared_made_for_kids:
         raise PublishRefusedError("selfDeclaredMadeForKids must be True.")
@@ -344,7 +359,11 @@ def publish_approved_videos(
             ).all()
         )
 
-    daily_cap = config.settings.publish.daily_upload_cap
+    daily_cap = (
+        max(1, int(daily_cap_override))
+        if daily_cap_override is not None
+        else config.settings.publish.daily_upload_cap
+    )
     used_today = count_uploads_today_utc(session)
     results: list[dict[str, Any]] = []
     published_count = 0
@@ -369,6 +388,7 @@ def publish_approved_videos(
             video,
             upload,
             config,
+            public=public,
             scheduled_dt=scheduled_dt,
         )
 
@@ -423,7 +443,7 @@ def publish_approved_videos(
             upload.publish_at = scheduled_dt
             upload.scheduled_for = scheduled_dt
 
-        if res.status in {"uploaded_private", "scheduled"} and yt_vid:
+        if res.status in {"uploaded_private", "uploaded_public", "scheduled"} and yt_vid:
             upload.youtube_video_id = yt_vid
             upload.external_video_id = yt_vid
             upload.url = vid_url

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TopicCandidate(BaseModel):
@@ -195,6 +195,7 @@ class UploadRequest(BaseModel):
     language: str = "en"
     category_id: str = "27"
     privacy_status: Literal["private", "unlisted", "public"] = "private"
+    allow_explicit_public: bool = False
     self_declared_made_for_kids: bool = True
     contains_synthetic_media: bool = True
     scheduled_publish_at: datetime | None = None
@@ -204,14 +205,19 @@ class UploadRequest(BaseModel):
     request_hash: str = ""
     api_body: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("privacy_status")
-    @classmethod
-    def require_private_privacy(cls, value: str) -> str:
-        if value != "private":
-            raise ValueError(
-                "Uploads are strictly 'private' by default (including scheduled publishAt)."
-            )
-        return value
+    @model_validator(mode="after")
+    def validate_privacy_guardrails(self) -> UploadRequest:
+        if self.privacy_status != "private":
+            if not (self.allow_explicit_public and self.privacy_status == "public"):
+                raise ValueError(
+                    "Uploads are strictly 'private' by default (including scheduled publishAt); "
+                    "pass --public explicitly to upload publicly."
+                )
+            if self.scheduled_publish_at is not None:
+                raise ValueError(
+                    "Scheduled uploads with publishAt must remain 'private' until publish time."
+                )
+        return self
 
     @field_validator("self_declared_made_for_kids")
     @classmethod
@@ -231,6 +237,7 @@ class UploadResult(BaseModel):
         "skipped_phase_1",
         "pending_review",
         "uploaded_private",
+        "uploaded_public",
         "scheduled",
         "dry_run",
         "failed",

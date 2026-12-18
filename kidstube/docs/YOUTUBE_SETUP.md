@@ -124,7 +124,10 @@ kidstube publish --video-id 1
 # 9. Or schedule a Private release at a specific UTC time (`privacyStatus` stays `private`):
 kidstube publish --video-id 2 --schedule 2026-12-20T09:00:00Z
 
-# 10. Check upload & YouTube processing status:
+# 10. Explicit immediate Public upload (default stays 'private'; Made-for-Kids + AI disclosure stay true):
+kidstube publish --video-id 3 --public
+
+# 11. Check upload & YouTube processing status:
 kidstube youtube status
 ```
 

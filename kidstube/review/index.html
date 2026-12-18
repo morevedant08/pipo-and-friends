@@ -192,7 +192,9 @@
               <span class="badge">${item.duration_sec.toFixed(1)}s</span>
               <span class="badge">privacy: ${escapeHtml(item.privacy_status)}</span>
               <span class="badge">kids: ${escapeHtml(item.made_for_kids)}</span>
-              ${item.upload_status === 'uploaded_private'
+              ${item.upload_status === 'uploaded_public'
+                ? `<span class="badge upload-done">YT: Public (${escapeHtml(item.youtube_video_id || '')})</span>`
+                : item.upload_status === 'uploaded_private'
                 ? `<span class="badge upload-done">YT: Private (${escapeHtml(item.youtube_video_id || '')})</span>`
                 : item.upload_status === 'scheduled'
                 ? `<span class="badge upload-sched">YT: Scheduled</span>`

@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.core.config import ConfigBundle
 from app.schemas.pipeline import UploadRequest
@@ -154,13 +154,17 @@ def build_videos_insert_body(
     language: str,
     category_id: str,
     privacy_status: str = "private",
+    allow_public: bool = False,
     self_declared_made_for_kids: bool = True,
     contains_synthetic_media: bool = True,
     scheduled_publish_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Build exact `videos.insert(part='snippet,status')` payload with safety assertions."""
-    if privacy_status != "private":
+    is_explicit_public = bool(allow_public and privacy_status == "public")
+    if privacy_status != "private" and not is_explicit_public:
         raise ValueError("Refusing non-private upload: status.privacyStatus must be 'private'.")
+    if scheduled_publish_at is not None and privacy_status != "private":
+        raise ValueError("Scheduled uploads with publishAt must use privacyStatus='private'.")
     if not self_declared_made_for_kids:
         raise ValueError(
             "Refusing upload: status.selfDeclaredMadeForKids must be true for Pipo & Friends."
@@ -177,7 +181,7 @@ def build_videos_insert_body(
     clean_cat = str(category_id or "27").strip() or "27"
 
     status_block: dict[str, Any] = {
-        "privacyStatus": "private",
+        "privacyStatus": "public" if is_explicit_public else "private",
         "selfDeclaredMadeForKids": True,
         "containsSyntheticMedia": bool(contains_synthetic_media),
     }
@@ -233,6 +237,8 @@ def prepare_upload_request(
     hashtags: list[str],
     language: str,
     config: ConfigBundle,
+    privacy_status: str = "private",
+    allow_public: bool = False,
     scheduled_publish_at: datetime | None = None,
     video_sha256: str | None = None,
 ) -> UploadRequest:
@@ -244,13 +250,17 @@ def prepare_upload_request(
         raise ValueError("settings.publish.self_declared_made_for_kids must be true.")
 
     raw_tags = [tag.lstrip("#") for tag in hashtags]
+    resolved_privacy: Literal["private", "public"] = (
+        "public" if (allow_public and privacy_status == "public") else "private"
+    )
     body = build_videos_insert_body(
         title=title,
         description=description,
         tags=raw_tags,
         language=language or pub.default_language,
         category_id=pub.category_id,
-        privacy_status="private",
+        privacy_status=privacy_status,
+        allow_public=allow_public,
         self_declared_made_for_kids=True,
         contains_synthetic_media=pub.contains_synthetic_media,
         scheduled_publish_at=scheduled_publish_at,
@@ -273,7 +283,8 @@ def prepare_upload_request(
         tags=list(body["snippet"]["tags"]),
         language=str(body["snippet"]["defaultLanguage"]),
         category_id=str(body["snippet"]["categoryId"]),
-        privacy_status="private",
+        privacy_status=resolved_privacy,
+        allow_explicit_public=bool(allow_public and resolved_privacy == "public"),
         self_declared_made_for_kids=True,
         contains_synthetic_media=bool(body["status"]["containsSyntheticMedia"]),
         scheduled_publish_at=scheduled_publish_at,

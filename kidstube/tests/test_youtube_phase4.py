@@ -1029,3 +1029,109 @@ def test_init_db_upgrades_legacy_uploads_table_and_cli_dry_run(
     assert cli_main(["youtube", "whoami"]) == 1
     err_text = capsys.readouterr().err
     assert "kidstube youtube auth" in err_text
+
+
+def test_explicit_public_publish_opt_in_and_guardrails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    future_dt = datetime.now(UTC) + timedelta(days=1)
+    # Combining explicit allow_explicit_public with scheduled publishAt is rejected
+    with pytest.raises(ValueError, match="Scheduled uploads"):
+        UploadRequest(
+            video_path="x.mp4",
+            title="Scheduled Test",
+            description="Desc",
+            privacy_status="public",
+            allow_explicit_public=True,
+            scheduled_publish_at=future_dt,
+        )
+
+    db_path = tmp_path / "phase4_explicit_public.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    cfg = _yt_cfg(tmp_path, db_url=db_url, daily_cap=1)
+    engine = create_db_engine(db_url)
+    init_db(engine)
+    SessionLocal = create_session_factory(engine)
+
+    with SessionLocal() as session:
+        v1, u1 = _seed_real_video_record(session, tmp_path, tag="good")
+        v2, u2 = _seed_real_video_record(session, tmp_path, tag="third")
+
+        # Cannot combine --public with --schedule
+        with pytest.raises(PublishRefusedError, match="Cannot combine --public"):
+            publish_approved_videos(
+                config=cfg,
+                session=session,
+                video_id=v1.id,
+                public=True,
+                schedule_at=future_dt,
+                dry_run=True,
+            )
+
+        # CLI --public dry-run keeps Made-for-Kids and AI disclosure enabled
+        monkeypatch.setenv("DATABASE_URL", db_url)
+        monkeypatch.setenv("YOUTUBE_PROVIDER", "youtube_api")
+        _ = capsys.readouterr()
+        assert cli_main(["publish", "--video-id", str(v1.id), "--public", "--dry-run"]) == 0
+        dry_out = json.loads(capsys.readouterr().out)
+        assert dry_out["results"][0]["privacy_status"] == "public"
+        assert dry_out["results"][0]["request_body"]["status"] == {
+            "privacyStatus": "public",
+            "selfDeclaredMadeForKids": True,
+            "containsSyntheticMedia": True,
+        }
+
+        # Real upload with public=True + daily_cap_override persists uploaded_public badge
+        fake_svc_1 = _FakeYouTubeService(
+            insert_steps=[(_FakeUploadStatus(1.0), {"id": "yt_pub_1"})]
+        )
+        prov_1 = YouTubeAPIProvider(
+            cfg,
+            service=fake_svc_1,
+            media_upload_cls=_FakeMediaUpload,
+            http_error_cls=_FakeHttpError,
+        )
+        res_1 = publish_approved_videos(
+            config=cfg,
+            session=session,
+            video_id=v1.id,
+            youtube_provider=prov_1,
+            public=True,
+        )
+        assert res_1.published_count == 1
+        assert res_1.results[0]["status"] == "uploaded_public"
+        assert fake_svc_1.insert_body is not None
+        assert fake_svc_1.insert_body["status"]["privacyStatus"] == "public"
+
+        # Default cap=1 blocks v2 unless explicit daily_cap_override=2 is supplied
+        with pytest.raises(PublishRefusedError, match="Daily upload cap reached"):
+            publish_approved_videos(
+                config=cfg, session=session, video_id=v2.id, youtube_provider=prov_1, public=True
+            )
+        fake_svc_2 = _FakeYouTubeService(
+            insert_steps=[(_FakeUploadStatus(1.0), {"id": "yt_pub_2"})]
+        )
+        prov_2 = YouTubeAPIProvider(
+            cfg,
+            service=fake_svc_2,
+            media_upload_cls=_FakeMediaUpload,
+            http_error_cls=_FakeHttpError,
+        )
+        res_2 = publish_approved_videos(
+            config=cfg,
+            session=session,
+            video_id=v2.id,
+            youtube_provider=prov_2,
+            public=True,
+            daily_cap_override=2,
+        )
+        assert res_2.published_count == 1
+        session.refresh(u1)
+        session.refresh(u2)
+        assert u1.privacy_status == "public"
+        assert u2.privacy_status == "public"
+        q_items = list_review_items(session)
+        v1_item = next(i for i in q_items if i["video_id"] == v1.id)
+        assert v1_item["upload_status"] == "uploaded_public"

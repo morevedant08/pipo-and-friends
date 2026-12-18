@@ -159,6 +159,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Schedule private video release in UTC ISO 8601 (e.g. 2026-12-20T09:00:00Z)",
     )
+    publish_cmd.add_argument(
+        "--public",
+        action="store_true",
+        help=(
+            "Explicitly upload with privacyStatus='public' (cannot be combined with --schedule; "
+            "default remains 'private')"
+        ),
+    )
+    publish_cmd.add_argument(
+        "--daily-cap",
+        type=int,
+        default=None,
+        help="Override daily_upload_cap for this run only (YouTube upload bucket is 100/day)",
+    )
 
     purge_mock_cmd = sub.add_parser(
         "purge-mock",
@@ -642,6 +656,8 @@ def main(argv: list[str] | None = None) -> int:
                     video_id=args.video_id,
                     dry_run=bool(args.dry_run),
                     schedule_at=args.schedule,
+                    public=bool(args.public),
+                    daily_cap_override=args.daily_cap,
                 )
         except (PublishRefusedError, YouTubeAuthError, YouTubeUploadError, ValueError) as exc:
             print(f"Publish error: {exc}", file=sys.stderr)
