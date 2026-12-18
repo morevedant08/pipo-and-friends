@@ -768,7 +768,7 @@ def test_verify_batch_pass_and_fail_reports_and_contact_sheet(
     thumb_path = batch_dir / "video_001_good_thumb.png"
     Image.new("RGB", (64, 64), (40, 120, 200)).save(thumb_path)
 
-    # Render fast 2-fps 1080x1920 31s MP4 with -18 dB sine audio via lavfi (<0.5s on Mac)
+    # Render fast 5-fps 1080x1920 31s animated MP4 (testsrc2) with -18 dB sine audio
     ffmpeg_bin = shutil.which("ffmpeg")
     assert ffmpeg_bin is not None
     subprocess.run(
@@ -778,7 +778,7 @@ def test_verify_batch_pass_and_fail_reports_and_contact_sheet(
             "-f",
             "lavfi",
             "-i",
-            "color=c=skyblue:s=1080x1920:r=2:d=31.0",
+            "testsrc2=size=1080x1920:rate=5:duration=31.0",
             "-f",
             "lavfi",
             "-i",
@@ -836,21 +836,22 @@ def test_verify_batch_pass_and_fail_reports_and_contact_sheet(
     (debug_dir / "audio_report.json").write_text(
         json.dumps({"line_metrics": line_metrics}, indent=2), encoding="utf-8"
     )
-    scene_timings = [
-        {
-            "scene_number": i,
-            "speaker_id": "pipo",
-            "start_sec": round(i * 4.95, 2),
-            "end_sec": round((i + 1) * 4.95, 2),
-        }
-        for i in range(1 + len(draft.scenes))
-    ]
     caption_timings = [
         {
             "text": f"Caption {i}",
             "speaker_name": "Pipo",
-            "start_sec": round(i * 4.9, 2),
-            "end_sec": round(i * 4.9 + 4.4, 2),
+            "start_sec": round(i * 4.4, 2),
+            "end_sec": round(i * 4.4 + 4.1, 2),
+            "bbox": [43, 1280, 885, 1480],
+        }
+        for i in range(1 + len(draft.scenes))
+    ]
+    scene_timings = [
+        {
+            "scene_number": i,
+            "speaker_id": "pipo",
+            "start_sec": round(i * 4.5, 2),
+            "end_sec": round((i + 1) * 4.5, 2),
         }
         for i in range(1 + len(draft.scenes))
     ]

@@ -1037,6 +1037,12 @@ elif not USE_MOCK_PROVIDERS:
                 cwd=PROJECT_DIR,
                 env=env,
             )
+            voice_lab_dir = BATCH_OUT_DIR / "audio_debug" / "voice_lab"
+            run_cmd(
+                [*base_cli, "voice-lab", "--out", str(voice_lab_dir)],
+                cwd=PROJECT_DIR,
+                env=env,
+            )
             voice_check_sec = round(time.perf_counter() - t_vc, 2)
             print(f"TIMING voice_check_sec={voice_check_sec:.2f}", flush=True)
 
@@ -1056,6 +1062,11 @@ if MODE == "check":
         CHECK_OUT_DIR.mkdir(parents=True, exist_ok=True)
         check_cmd = [*base_cli, "voice-check", "--out", str(CHECK_OUT_DIR)]
         run_cmd(check_cmd, cwd=PROJECT_DIR, env=env)
+        run_cmd(
+            [*base_cli, "voice-lab", "--out", str(CHECK_OUT_DIR / "voice_lab")],
+            cwd=PROJECT_DIR,
+            env=env,
+        )
         voice_check_sec = round(time.perf_counter() - t_vc, 2)
         active_out = CHECK_OUT_DIR
 elif MODE == "assets":

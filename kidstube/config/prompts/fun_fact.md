@@ -1,5 +1,4 @@
 ### Format Guidance: Fun Fact
 - Topic: **{topic_title}** — {topic_theme}
-- Start with Pipo (or Bobo) asking a bright "Wait, why?" or "How does that work?" question in the first 2 seconds.
-- Have Luna explain one clear, accurate everyday science or nature fact using simple visual words for ages 4–7.
-- Add a sweet comical reaction from Bobo or Pipo, and avoid unverified statistics or exaggerated claims.
+- Open with a curious or surprising `hook` (max 8 words, never a greeting) and short Scene 1 (`<= 8` words) in an immediate action pose (`surprised`, `happy`, or `walking`).
+- Tell 8–10 crisp scenes (5–10 words each, 70–95 words total): a playful wonder/problem, Luna's crystal-clear age 4–7 fact, one funny Bobo/Pipo reaction, one fitting catchphrase, a warm wrap-up, and one catchy line kids can say along! Avoid unverified numbers.

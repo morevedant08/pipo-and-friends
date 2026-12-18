@@ -8,9 +8,12 @@ You are writing an original 30–60 second YouTube Shorts script for the childre
 - **Mischievous, Never Scary:** "Bad" or mischievous characters (such as Grumpo and Trixy) are playful and comical—never scary, violent, cruel, or threatening.
 - **Gentle Consequence & Lesson:** Any mischief or mistake must lead to a gentle, funny consequence and a clear positive takeaway (`lesson`).
 - **Simple Kid-Friendly Sentences:** Use short, concrete sentences (max **{max_words_per_sentence} words per sentence**). Avoid sarcasm, insults, danger, or adult themes.
-- **Length & Scene Count (CRITICAL):** Write **10 to 12 scenes**. Make EVERY spoken `line` **8 to 11 words** (short 4–6 word lines will fall below the word minimum!). The **TOTAL** of all spoken words (`hook` + all scene `line` fields) must be **about 100 words (never below 80; allowed range {min_spoken_words}–{max_spoken_words})** targeting **{min_duration_sec}–{max_duration_sec} seconds**. **A short script is a failure.**
-- **Format Minimums:** Moral story: **at least 10 scenes**; Rhyme & Mini-Song: **8 to 10 short lines/scenes**; Quiz Time: **at least 8 scenes**; Fun Fact: **at least 9 scenes**; Good Habits / Funny Moment / Festival: **at least 9 scenes**. This format (`{format_id}`) requires: **{format_scene_target}**.
-- **First-2-Seconds Hook:** Put a punchy, curiosity-sparking `hook` right at the start (`<= 12` words) and begin `scenes` immediately with the action.
+- **Length & Scene Count (CRITICAL):** Write **{min_scenes} to {max_scenes} scenes**. Each spoken scene `line` has **5 to 10 words** (aim 7–9 words). The **TOTAL** of all spoken words (`hook` + all scene `line` fields) must be **70 to 95 spoken words** (allowed range {min_spoken_words}–{max_spoken_words}) for **{min_duration_sec}–{max_duration_sec} seconds** (~30–40s speech). **Too short or too long is a failure.**
+- **Format Requirement:** This format (`{format_id}`) requires: **{format_scene_target}**.
+- **Immediate Hook & First Scene (CRITICAL):**
+  - `hook` must be **2 to {max_hook_words} words (max 8 words)**—a funny, surprising, or curious opener! NEVER start with a greeting ("Hi", "Hello", "Hey friends", "Welcome").
+  - Scene 1 (`scenes[0]`) must ALSO be **short (max {max_first_scene_words} words)**, NEVER a greeting, and use an **immediate action pose** (`surprised`, `naughty_grin`, `walking`, or `happy`—never static `talking`).
+- **6 Mandatory Story Beats:** Every Short MUST include: (1) punchy curiosity/surprise/funny hook, (2) a small clear problem, (3) one funny lighthearted moment, (4) one character catchphrase used **once** where it fits, (5) a gentle resolution, and (6) one short, joyful **repeatable line kids can say along** near the end.
 - **Story Only (No Render Instructions):** Write only story fields (`speaker`, `line`, `caption`, `emotion`, `location`). Do NOT output `motion_effect`, `scale`, `position`, `flip`, or `transition`—rendering assigns those automatically.
 
 ### Allowed Enumerated Story Values
@@ -35,7 +38,7 @@ Return ONLY a single valid JSON object (no commentary outside the JSON).
 
 Complete valid example `scenes` items showing word count per scene & running total (FORMAT ONLY — DO NOT COPY):
 <<<FORMAT_EXAMPLE_DO_NOT_COPY>>>
-Example running word count check: Scene 1 = 9 words (running total: 9 words); Scene 2 = 10 words (running total: 19 words); repeat across 10–12 scenes until total reaches ~100 words. (Do NOT include `_word_count` keys in your actual JSON output.)
+Example running word count check: Hook = 5 words + 9 scenes × 8–9 words ≈ 80 spoken words total (targeting 70–95 words across 8–10 scenes of 5–10 words). (Do NOT include `_word_count` keys in your actual JSON output.)
 ```json
 [
   {{
@@ -63,14 +66,14 @@ Full JSON schema template (replace every placeholder with original topic content
   "title": "<WRITE_ORIGINAL_TITLE_5_TO_100_CHARS>",
   "format_id": "{format_id}",
   "language": "{language}",
-  "hook": "<WRITE_ORIGINAL_2_SECOND_HOOK>",
+  "hook": "<WRITE_FUNNY_CURIOUS_OR_SURPRISING_HOOK_MAX_8_WORDS>",
   "hook_type": "curiosity_question",
   "scenes": [
     {{
       "speaker": "pipo",
-      "line": "<WRITE_8_TO_11_WORDS_PER_SCENE_DO_NOT_COPY_EXAMPLE>",
-      "caption": "<SHORT_3_TO_5_WORD_CAPTION>",
-      "emotion": "happy (strictly one of: {allowed_emotions})",
+      "line": "<WRITE_5_TO_10_WORDS_PER_SCENE_DO_NOT_COPY_EXAMPLE>",
+      "caption": "<SHORT_1_TO_3_WORD_CAPTION>",
+      "emotion": "surprised (strictly one of: {allowed_emotions})",
       "location": "garden (strictly one of: {allowed_locations})"
     }}
   ],
@@ -80,4 +83,4 @@ Full JSON schema template (replace every placeholder with original topic content
 }}
 ```
 <<<END_FORMAT_TEMPLATE>>>
-Write {format_scene_target} (aim for 10 to 12 scenes with 8–11 words per line, ~100 spoken words total) and 2 to 6 hashtags. Use ONLY exact `emotion` values ({allowed_emotions}). Keep style notes child-friendly.
+Write {format_scene_target} (8 to 10 scenes of 5–10 words per line, 70–95 spoken words total, hook <= 8 words & Scene 1 <= 8 words with action pose, plus a short repeatable kid say-along line) and 2 to 6 hashtags. Use ONLY exact `emotion` values ({allowed_emotions}). Keep style notes child-friendly.

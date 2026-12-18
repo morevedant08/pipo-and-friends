@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 import uuid
 from collections.abc import Sequence
@@ -106,6 +107,7 @@ class SingleVideoExecution:
     scene_timings: list[dict[str, Any]] = field(default_factory=list)
     caption_timings: list[dict[str, Any]] = field(default_factory=list)
     scene_composition: list[dict[str, Any]] = field(default_factory=list)
+    quality_tags: dict[str, Any] = field(default_factory=dict)
 
 
 def _caption_overlay_records(overlays: Sequence[CaptionOverlay]) -> list[dict[str, Any]]:
@@ -116,6 +118,9 @@ def _caption_overlay_records(overlays: Sequence[CaptionOverlay]) -> list[dict[st
             "start_sec": c.start_sec,
             "end_sec": c.end_sec,
             "image_path": c.image_path,
+            "words": list(c.words),
+            "active_word_index": c.active_word_index,
+            "bbox": list(c.bbox),
         }
         for c in overlays
     ]
@@ -143,6 +148,7 @@ def prepare_video_script_stage(
     providers: ProviderRegistry | None = None,
     recent_scripts: Sequence[StoredScriptRef] | None = None,
     failure_dir: Path | None = None,
+    extra_topic_metadata: dict[str, Any] | None = None,
 ) -> PreparedScriptJob:
     """Run Stages 1–3 (topic selection, script generation + retries, script safety)."""
     run_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -165,6 +171,10 @@ def prepare_video_script_stage(
         format_override=format_override,
         unique_suffix=run_id,
     )
+    if extra_topic_metadata:
+        topic_candidate = topic_candidate.model_copy(
+            update={"metadata": {**(topic_candidate.metadata or {}), **extra_topic_metadata}}
+        )
     topic_row = Topic(
         topic_key=topic_candidate.topic_key,
         title=topic_candidate.title,
@@ -305,6 +315,8 @@ def complete_video_render_stage(
     prepared: PreparedScriptJob,
     *,
     frame_checker: FrameSafetyChecker | None = None,
+    music_style: str | None = None,
+    batch_index: int = 0,
 ) -> SingleVideoExecution:
     """Run Stages 4–7 (TTS voice, composition, frame safety, FFmpeg render, DB persist)."""
     active_providers = prepared.providers
@@ -404,16 +416,25 @@ def complete_video_render_stage(
             attempts=outcome.attempt_number,
         )
 
-    # 6. Render real 9:16 MP4 with captions, BGM mix & [voice_inaudible] guard
+    # 6. Render real 9:16 MP4 with procedural animation, safe captions, BGM & SFX
     t_render0 = time.perf_counter()
     started_at = datetime.now(UTC)
     try:
+        render_params = inspect.signature(render_short_video).parameters
+        render_kwargs: dict[str, Any] = {}
+        if "script" in render_params:
+            render_kwargs["script"] = script_draft
+        if "music_style" in render_params:
+            render_kwargs["music_style"] = music_style
+        if "batch_index" in render_params:
+            render_kwargs["batch_index"] = batch_index
         render_result, caption_overlays = render_short_video(
             title_asset=title_asset,
             scene_assets=scene_assets,
             voice=voice_result,
             config=config,
             output_dir=run_dir,
+            **render_kwargs,
         )
     except AudioValidationError as exc:
         topic_row.status = "skipped"
@@ -505,8 +526,11 @@ def complete_video_render_stage(
         script=script_draft,
         render=render_result,
         voice_provider_name=active_providers.tts.provider_name,
+        voice_ids_used=voice_result.voice_ids_used,
+        voice_speeds_used=voice_result.voice_speeds_used,
+        music_level_db=config.settings.render.bgm_volume_db,
     )
-    attr_row.extra_tags_json = {
+    quality_tags: dict[str, Any] = {
         **(attr_row.extra_tags_json or {}),
         "providers": {
             "llm": active_providers.llm.provider_name,
@@ -515,7 +539,9 @@ def complete_video_render_stage(
             "render": render_provider_name,
         },
         "audio_debug_dir": render_result.audio_debug_dir,
+        "sfx_count": len(render_result.sfx_events),
     }
+    attr_row.extra_tags_json = quality_tags
     session.add(attr_row)
     session.commit()
 
@@ -572,10 +598,14 @@ def complete_video_render_stage(
                 "speaker_name": c["speaker_name"],
                 "start_sec": c["start_sec"],
                 "end_sec": c["end_sec"],
+                "words": c.get("words", []),
+                "active_word_index": c.get("active_word_index", 0),
+                "bbox": c.get("bbox", []),
             }
             for c in caption_records
         ],
         scene_composition=composition_rows,
+        quality_tags=quality_tags,
     )
 
 

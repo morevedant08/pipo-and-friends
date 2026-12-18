@@ -22,6 +22,7 @@ from app.schemas.pipeline import (
 from app.scripts.parser import (
     ScriptParseError,
     ScriptTruncatedError,
+    assign_camera_sequence,
     assign_render_defaults,
     parse_script_draft_json,
     redact_secrets,
@@ -213,29 +214,29 @@ def _build_length_followup_prompt(
     """Build expand (`between 25 and min-1`) or shorten (`> max`) prompt preserving story."""
     current_words = draft.spoken_word_count
     compact_json = _compact_draft_json_for_followup(draft)
+    ideal_mid = max(min_words + 6, min(max_words - 6, 82))
     if current_words < min_words:
-        target_words = max(105, min_words + 25)
-        deficit = max(20, target_words - current_words)
-        max_add = max(1, 16 - len(draft.scenes))
-        add_scenes = max(2, min(max_add, (deficit + 9) // 10))
+        deficit = max(12, ideal_mid - current_words)
+        max_add = max(1, 12 - len(draft.scenes))
+        add_scenes = max(1, min(max_add, (deficit + 6) // 7))
         msg = (
             f"Here is your script (JSON):\n{compact_json}\n\n"
-            f"It has {current_words} spoken words; it needs at least 80 "
-            f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
-            f"Keep the story and title, add {add_scenes} more scenes before the lesson, "
-            "each 8-12 spoken words (new story beats, no filler), and make sure every scene "
-            "line is 7-11 spoken words. Use ONLY allowed emotion IDs "
+            f"It has {current_words} spoken words; target 70-95 spoken words "
+            f"(allowed range {min_words}-{max_words}). Keep the story, short <=8-word hook, "
+            f"and title; add {add_scenes} short scenes (6-9 words each) before the ending "
+            "with a clear problem, funny moment, and repeatable kid say-along line. "
+            "Use ONLY allowed emotion IDs "
             "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
         )
         return "expand", msg
 
-    excess_words = max(15, current_words - 115)
+    excess_words = max(8, current_words - ideal_mid)
     msg = (
         f"Here is your script (JSON):\n{compact_json}\n\n"
         f"It has {current_words} spoken words; the maximum is {max_words} "
-        f"(target range: {min_words}-{max_words} spoken words, about 100 words). "
-        f"Keep the story and title, trim or combine scenes/lines before the lesson to cut "
-        f"about {excess_words} words, use ONLY allowed emotion IDs "
+        f"(target 70-95 spoken words across 8-10 scenes of 5-10 words). "
+        f"Keep the story, short <=8-word hook, title, and repeatable kid line; "
+        f"trim lines to cut about {excess_words} words, use ONLY allowed emotion IDs "
         "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."
     )
     return "shorten", msg
@@ -436,12 +437,14 @@ def generate_validated_script(
 
             error_categories = {extract_reason_category(e) for e in validation.hard_errors}
             can_expand = (
-                error_categories == {"word_count"}
+                error_categories <= {"word_count", "structure", "duration"}
+                and "word_count" in error_categories
                 and 25 <= words < min_words
                 and expand_rounds_used < MAX_LENGTH_ADJUST_ROUNDS
             )
             can_shorten = (
-                error_categories == {"word_count"}
+                error_categories <= {"word_count", "structure", "duration"}
+                and "word_count" in error_categories
                 and words > max_words
                 and shorten_rounds_used < MAX_LENGTH_ADJUST_ROUNDS
             )
@@ -487,8 +490,12 @@ def generate_validated_script(
             regen_attempt += 1
             continue
 
-        # Assign render-only layout defaults deterministically in code after story validation.
-        draft = assign_render_defaults(draft)
+        # Assign render-only layout defaults / varied camera sequence deterministically.
+        cam_idx = topic.metadata.get("camera_preset_index") if topic.metadata else None
+        if isinstance(cam_idx, int):
+            draft = assign_camera_sequence(draft, preset_index=cam_idx)
+        else:
+            draft = assign_render_defaults(draft)
 
         if run_safety:
             safety = check_script_safety(

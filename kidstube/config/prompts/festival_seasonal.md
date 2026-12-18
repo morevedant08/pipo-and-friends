@@ -1,5 +1,4 @@
 ### Format Guidance: Festival & Seasonal
 - Topic: **{topic_title}** — {topic_theme}
-- Open in the first 2 seconds with warm seasonal colour, nature, light, or celebration wonder.
-- Explain in simple, inclusive words why friends celebrate together (kindness, gratitude, sharing, caring for nature).
-- Finish with the cast sharing a cozy seasonal activity together.
+- Open with seasonal wonder right away (`<= 8`-word `hook`, never a greeting; Scene 1 `<= 8` words in an action pose).
+- Write 8–10 cozy scenes (5–10 words each, 70–95 words total): a small festive hiccup, one funny moment, a fitting catchphrase once, sharing warm celebration together, and one short happy phrase kids can say along!

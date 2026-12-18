@@ -9,12 +9,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 from pydantic import BaseModel, Field
 
 from app.core.config import ConfigBundle
 from app.providers.mock_image import OUTLINE, load_storybook_font
 from app.render.audio_metrics import (
+    find_first_active_speech_sec,
     measure_media_audio_stats,
     measure_wav_stats,
     probe_audio_stream,
@@ -38,6 +39,7 @@ _NON_VIDEO_JSONS = {
     MANIFEST_FILENAME,
     "audio_report.json",
     "voice_check_report.json",
+    "voice_lab_report.json",
 }
 
 
@@ -74,6 +76,9 @@ class BatchVerificationReport(BaseModel):
     all_passed: bool
     videos: list[VideoVerificationResult] = Field(default_factory=list)
     skipped_in_checkpoint: dict[str, str] = Field(default_factory=dict)
+    batch_variety: CheckOutcome = Field(
+        default_factory=lambda: CheckOutcome(passed=True, detail="single video")
+    )
 
 
 def _discover_batch_metadata_files(batch_dir: Path) -> list[Path]:
@@ -245,6 +250,7 @@ def verify_batch_directory(
     results: list[VideoVerificationResult] = []
     audio_summaries: list[dict[str, Any]] = []
     extracted_frames: list[tuple[str, list[tuple[int, str, Path]]]] = []
+    variety_records: list[dict[str, str]] = []
 
     with tempfile.TemporaryDirectory(prefix="kidstube_verify_") as tmp_dir:
         tmp_root = Path(tmp_dir)
@@ -282,8 +288,9 @@ def verify_batch_directory(
                 detail=f"llm={p_llm}, tts={p_tts}, image={p_img}, render={p_ren}",
             )
 
-            # b) 1080x1920, duration 30-60 s, has an audio stream
+            # b) 1080x1920, duration 30-45 s, has an audio stream
             probed_duration = 0.0
+            vw, vh = 0, 0
             if not mp4_path.exists():
                 checks["b_video_spec"] = CheckOutcome(
                     passed=False, detail=f"Missing MP4 '{mp4_path}'"
@@ -304,19 +311,19 @@ def verify_batch_directory(
                 spec_ok = (
                     vw == 1080
                     and vh == 1920
-                    and 30.0 <= probed_duration <= 60.0
+                    and 30.0 <= probed_duration <= 45.0
                     and has_audio
                 )
                 checks["b_video_spec"] = CheckOutcome(
                     passed=spec_ok,
                     detail=(
-                        f"{vw}x{vh}, dur={probed_duration:.2f}s, "
+                        f"{vw}x{vh}, dur={probed_duration:.2f}s (target 30-45s), "
                         f"audio={a_stream.get('codec_name', 'none')}"
                     ),
                 )
                 mp4_stats = measure_media_audio_stats(mp4_path)
 
-            # c) voice present, >=6 dB above BGM, final mix mean volume in [-30, -14] dB
+            # c) voice present, first spoken line <= 0.5s, >=6 dB above BGM, mix in [-30, -14] dB
             debug_dir = meta_path.parent / "audio_debug" / mp4_path.stem
             voice_wav = debug_dir / "voice.wav"
             bgm_wav = debug_dir / "bgm.wav"
@@ -325,6 +332,7 @@ def verify_batch_directory(
                 "video_filename": mp4_path.name,
                 "mp4_stats": mp4_stats,
             }
+            ar: dict[str, Any] = {}
             if not (
                 debug_dir.is_dir()
                 and voice_wav.exists()
@@ -349,8 +357,20 @@ def verify_batch_directory(
                 )
                 diff_db = round(speech_rms_db - b_stats.rms_db, 2)
                 mean_vol = mp4_stats.get("mean_volume_db", -120.0)
+                first_wav_speech = find_first_active_speech_sec(voice_wav)
+                first_word_ts = (
+                    float(meta.caption_timings[0]["start_sec"])
+                    if meta.caption_timings
+                    else first_wav_speech
+                )
+                speech_early_ok = (
+                    first_wav_speech is not None
+                    and first_wav_speech <= 0.55
+                    and (first_word_ts is None or first_word_ts <= 0.50)
+                )
                 audio_ok = (
                     line_ok
+                    and speech_early_ok
                     and diff_db >= 6.0
                     and (-30.0 <= mean_vol <= -14.0)
                 )
@@ -359,7 +379,7 @@ def verify_batch_directory(
                 checks["c_audio_loudness"] = CheckOutcome(
                     passed=audio_ok,
                     detail=(
-                        f"min_line_peak={min_pk:.3f}, min_line_rms={min_rms:.4f}, "
+                        f"min_pk={min_pk:.3f}, first_speech={first_wav_speech}s (<=0.5s), "
                         f"speech_over_bgm={diff_db:.1f}dB, mean_vol={mean_vol:.1f}dB"
                     ),
                 )
@@ -368,23 +388,21 @@ def verify_batch_directory(
                         "lines": len(line_metrics),
                         "min_line_peak": round(min_pk, 4),
                         "min_line_rms": round(min_rms, 5),
+                        "first_speech_sec": first_wav_speech,
                         "speech_active_rms_db": speech_rms_db,
                         "bgm_rms_db": b_stats.rms_db,
                         "speech_over_bgm_db": diff_db,
                         "mean_volume_db": mean_vol,
                         "max_volume_db": mp4_stats.get("max_volume_db"),
+                        "music_style": (ar.get("bgm_stats") or {}).get("music_style"),
                     }
                 )
             audio_summaries.append(vid_audio_summary)
 
-            # d) captions timed to the real per-line TTS durations
+            # d) captions timed to real per-line TTS durations AND strictly inside Shorts safe area
             caps = list(meta.caption_timings)
             s_timings = list(meta.scene_timings)
-            line_metrics_d: list[dict[str, Any]] = []
-            if report_json.exists():
-                line_metrics_d = list(
-                    json.loads(report_json.read_text(encoding="utf-8")).get("line_metrics") or []
-                )
+            line_metrics_d: list[dict[str, Any]] = list(ar.get("line_metrics") or [])
             if not caps or not s_timings:
                 checks["d_caption_timing"] = CheckOutcome(
                     passed=False,
@@ -403,8 +421,8 @@ def verify_batch_directory(
                 )
                 tts_end = float(s_timings[-1]["end_sec"])
                 spoken_dur = sum(float(m.get("duration_sec", 0.0)) for m in line_metrics_d)
-                expected_cap_end = (
-                    spoken_dur + max(0, len(line_metrics_d) - 1) * 0.45
+                expected_cap_low = (
+                    spoken_dur + max(0, len(line_metrics_d) - 1) * 0.12
                     if line_metrics_d
                     else tts_end
                 )
@@ -412,15 +430,35 @@ def verify_batch_directory(
                 aligned_to_tts = (
                     last_cap_end <= max(tts_end, probed_duration) + 0.5
                     and (
-                        abs(last_cap_end - expected_cap_end) <= 2.5
+                        expected_cap_low - 2.5 <= last_cap_end <= tts_end + 1.0
                         or abs(last_cap_end - tts_end) <= 2.5
                     )
                 )
+                safe_w_max = int(round((vw or meta.width) * 0.84))
+                safe_h_max = int(round((vh or meta.height) * 0.80))
+                raw_bboxes = [c.get("bbox") for c in caps]
+                bboxes: list[list[Any]] = [
+                    bb for bb in raw_bboxes if isinstance(bb, list) and len(bb) == 4
+                ]
+                safe_bounds = ar.get("caption_safe_bounds") if isinstance(ar, dict) else None
+                bbox_ok = bool(bboxes) and all(
+                    int(bb[0]) >= 0
+                    and int(bb[1]) >= 0
+                    and int(bb[2]) <= safe_w_max
+                    and int(bb[3]) <= safe_h_max
+                    for bb in bboxes
+                )
+                bounds_ok = (
+                    isinstance(safe_bounds, dict)
+                    and float(safe_bounds.get("right_frac", 1.0)) <= 0.84
+                    and float(safe_bounds.get("bottom_frac", 1.0)) <= 0.80
+                )
+                safe_ok = bbox_ok or (not bboxes and bounds_ok)
                 checks["d_caption_timing"] = CheckOutcome(
-                    passed=bool(monotonic and aligned_to_tts),
+                    passed=bool(monotonic and aligned_to_tts and safe_ok),
                     detail=(
-                        f"{len(caps)} captions spanning 0..{last_cap_end:.2f}s vs "
-                        f"TTS speech end~{expected_cap_end:.2f}s (padded={tts_end:.2f}s)"
+                        f"{len(caps)} captions (end={last_cap_end:.2f}s vs tts={tts_end:.2f}s), "
+                        f"safe_area={'OK' if safe_ok else 'OUT_OF_SAFE_ZONE'}"
                     ),
                 )
 
@@ -540,14 +578,70 @@ def verify_batch_directory(
                 ),
             )
 
-            # Extract 1 frame per scene into temp dir for contact_sheet.png
+            # Extract 1 frame per scene into temp dir for contact_sheet.png + check animation motion
             if mp4_path.exists() and ffmpeg_bin:
                 vid_frames: list[tuple[int, str, Path]] = []
-                for snum, label, mid_sec in _extract_scene_midpoints(meta, probed_duration or 35.0):
+                midpoints = _extract_scene_midpoints(meta, probed_duration or 35.0)
+                for snum, label, mid_sec in midpoints:
                     out_png = tmp_root / f"v{v_idx}_s{snum:02d}.png"
                     if _extract_mp4_frame(ffmpeg_bin, mp4_path, mid_sec, out_png):
                         vid_frames.append((snum, label, out_png))
                 extracted_frames.append((f"V{v_idx}", vid_frames))
+
+                # Compare consecutive sampled frames inside a speaking character scene
+                probe_t = (
+                    midpoints[1][2]
+                    if len(midpoints) > 1
+                    else (midpoints[0][2] if midpoints else 1.5)
+                )
+                f_a = tmp_root / f"v{v_idx}_anim_a.png"
+                f_b = tmp_root / f"v{v_idx}_anim_b.png"
+                t_b = min(max(probed_duration - 0.1, probe_t + 0.12), probe_t + 0.18)
+                ok_a = _extract_mp4_frame(ffmpeg_bin, mp4_path, probe_t, f_a)
+                ok_b = _extract_mp4_frame(ffmpeg_bin, mp4_path, t_b, f_b)
+                if ok_a and ok_b:
+                    with Image.open(f_a) as im_a_raw, Image.open(f_b) as im_b_raw:
+                        im_a = im_a_raw.convert("RGB")
+                        im_b = im_b_raw.convert("RGB")
+                        aw, ah = im_a.size
+                        stage_box = (
+                            int(aw * 0.08),
+                            int(ah * 0.15),
+                            int(aw * 0.80),
+                            int(ah * 0.65),
+                        )
+                        diff_img = ImageChops.difference(
+                            im_a.crop(stage_box), im_b.crop(stage_box)
+                        )
+                        mean_diff = sum(ImageStat.Stat(diff_img).mean) / 3.0
+                    checks["g_animation"] = CheckOutcome(
+                        passed=mean_diff >= 0.4,
+                        detail=f"stage_frame_diff={mean_diff:.2f} (threshold >= 0.40)",
+                    )
+                else:
+                    checks["g_animation"] = CheckOutcome(
+                        passed=False, detail="Could not sample consecutive MP4 frames"
+                    )
+            else:
+                checks["g_animation"] = CheckOutcome(
+                    passed=False, detail="Missing MP4 or ffmpeg binary for animation check"
+                )
+
+            q_tags = meta.quality_tags if isinstance(meta.quality_tags, dict) else {}
+            m_style = str(
+                q_tags.get("music_style")
+                or (ar.get("bgm_stats") or {}).get("music_style")
+                or "playful_marimba"
+            )
+            c_seq = q_tags.get("camera_sequence") or [sc.motion_effect for sc in meta.scenes]
+            variety_records.append(
+                {
+                    "video": mp4_path.name,
+                    "hook_type": meta.hook_type,
+                    "music_style": m_style,
+                    "camera_sequence": "|".join(str(x) for x in c_seq),
+                }
+            )
 
             vid_passed = all(c.passed for c in checks.values())
             results.append(
@@ -565,11 +659,38 @@ def verify_batch_directory(
 
         _build_contact_sheet(extracted_frames, contact_sheet_path)
 
+    if len(variety_records) >= 2:
+        hooks = [r["hook_type"] for r in variety_records]
+        musics = [r["music_style"] for r in variety_records]
+        cams = [r["camera_sequence"] for r in variety_records]
+        dup_issues: list[str] = []
+        if len(set(hooks)) != len(hooks):
+            dup_issues.append(f"duplicate hook_type ({hooks})")
+        if len(set(musics)) != len(musics):
+            dup_issues.append(f"duplicate music_style ({musics})")
+        if len(set(cams)) != len(cams):
+            dup_issues.append("duplicate camera_sequence")
+        batch_variety = CheckOutcome(
+            passed=not dup_issues,
+            detail=(
+                f"{len(variety_records)} unique hook_types, music_styles, and camera sequences"
+                if not dup_issues
+                else "; ".join(dup_issues)
+            ),
+        )
+    else:
+        batch_variety = CheckOutcome(
+            passed=True,
+            detail=f"{len(variety_records)} video (multi-video variety applies cleanly at n >= 2)",
+        )
+
     passed_count = sum(1 for r in results if r.passed)
-    all_ok = len(results) > 0 and passed_count == len(results)
-    audio_summary_path.write_text(
-        json.dumps({"videos": audio_summaries}, indent=2), encoding="utf-8"
-    )
+    all_ok = len(results) > 0 and passed_count == len(results) and batch_variety.passed
+    audio_summary_payload = {
+        "videos": audio_summaries,
+        "batch_variety": batch_variety.model_dump(),
+    }
+    audio_summary_path.write_text(json.dumps(audio_summary_payload, indent=2), encoding="utf-8")
     report = BatchVerificationReport(
         batch_dir=str(resolved_dir),
         report_dir=str(report_root),
@@ -581,6 +702,7 @@ def verify_batch_directory(
         all_passed=all_ok,
         videos=results,
         skipped_in_checkpoint=checkpoint_skips,
+        batch_variety=batch_variety,
     )
     verify_report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     return report
@@ -592,18 +714,21 @@ def format_verify_batch_table(report: BatchVerificationReport) -> str:
         f"=== kidstube verify-batch: {report.batch_dir} ===",
         (
             f"Overall: {'PASS' if report.all_passed else 'FAIL'} "
-            f"({report.passed_videos}/{report.total_videos} passed)"
+            f"({report.passed_videos}/{report.total_videos} passed) | "
+            f"Batch Variety: {'PASS' if report.batch_variety.passed else 'FAIL'} "
+            f"({report.batch_variety.detail})"
         ),
         "",
-        "Video | a)Prov | b)Spec | c)Audio | d)Capt | e)Asset | f)Script | Overall",
-        "---|---|---|---|---|---|---|---",
+        "Video | a)Prov | b)Spec | c)Audio | d)Capt | e)Asset | f)Script | g)Anim | Overall",
+        "---|---|---|---|---|---|---|---|---",
     ]
+    _missing_outcome = CheckOutcome(passed=False, detail="missing")
     for vid in report.videos:
         row = " | ".join(
             [
                 vid.video_filename,
                 *(
-                    "PASS" if vid.checks[k].passed else "FAIL"
+                    "PASS" if vid.checks.get(k, _missing_outcome).passed else "FAIL"
                     for k in (
                         "a_providers",
                         "b_video_spec",
@@ -611,6 +736,7 @@ def format_verify_batch_table(report: BatchVerificationReport) -> str:
                         "d_caption_timing",
                         "e_approved_assets",
                         "f_script_valid",
+                        "g_animation",
                     )
                 ),
                 "PASS" if vid.passed else "FAIL",

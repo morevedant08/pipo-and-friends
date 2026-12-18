@@ -24,6 +24,8 @@ characters:
       pitch_hz: 310
       speaking_rate_wpm: 140
       kokoro_voice: "am_puck"
+      kokoro_voice_options: ["am_puck", "af_sky", "am_echo"]
+      kokoro_speed: 0.95
     catchphrase: "Ooh, let's find out!"
     behaviour_represented: "Curiosity, kindness, inclusion, and asking questions"
     palette:
@@ -44,6 +46,8 @@ characters:
       pitch_hz: 350
       speaking_rate_wpm: 135
       kokoro_voice: "af_heart"
+      kokoro_voice_options: ["af_heart", "af_sarah", "bf_emma"]
+      kokoro_speed: 0.91
     catchphrase: "Fun fact time!"
     behaviour_represented: "Love of learning, patience, and explaining things simply"
     palette:
@@ -64,6 +68,8 @@ characters:
       pitch_hz: 215
       speaking_rate_wpm: 125
       kokoro_voice: "am_fenrir"
+      kokoro_voice_options: ["am_fenrir", "am_michael", "bm_lewis"]
+      kokoro_speed: 0.85
     catchphrase: "Oopsie! Let's help!"
     behaviour_represented: "Gentleness, empathy, helping others, and bouncing back from clumsy mistakes"
     palette:
@@ -84,6 +90,8 @@ characters:
       pitch_hz: 245
       speaking_rate_wpm: 132
       kokoro_voice: "am_onyx"
+      kokoro_voice_options: ["am_onyx", "am_adam", "bm_daniel"]
+      kokoro_speed: 0.89
     catchphrase: "Mine!"
     behaviour_represented: "Learning to share, turn-taking, and noticing how sharing makes playtime better"
     palette:
@@ -104,6 +112,8 @@ characters:
       pitch_hz: 335
       speaking_rate_wpm: 145
       kokoro_voice: "af_bella"
+      kokoro_voice_options: ["af_bella", "af_nova", "bf_isabella"]
+      kokoro_speed: 0.96
     catchphrase: "Wasn't me... okay, it was me!"
     behaviour_represented: "Honesty, owning up to small mistakes, and apologising sincerely"
     palette:
@@ -124,6 +134,8 @@ characters:
       pitch_hz: 260
       speaking_rate_wpm: 130
       kokoro_voice: "bm_george"
+      kokoro_voice_options: ["bm_george", "bm_fable", "am_liam"]
+      kokoro_speed: 0.88
     catchphrase: "Hoo-hoo! Can you guess?"
     behaviour_represented: "Active listening, curiosity, and joyful learning"
     palette:

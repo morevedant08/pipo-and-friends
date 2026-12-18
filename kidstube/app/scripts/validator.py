@@ -21,6 +21,18 @@ from app.scripts.variety import StoredScriptRef, evaluate_variety
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
 _WORD_ALPHA_RE = re.compile(r"[a-zA-Z']+")
+_GREETING_OPENING_RE = re.compile(
+    r"^\s*(?:"
+    r"hello\b"
+    r"|hi(?:\s+(?:friends?|everyone|everybody|kids|there|pals?)\b|[!,.\s])"
+    r"|hey(?:\s+(?:friends?|everyone|everybody|kids|there|guys|pals?)\b)"
+    r"|good\s+(?:morning|afternoon|evening)\b"
+    r"|welcome(?:\s+(?:back|to|friends?)\b)?"
+    r"|greetings\b"
+    r")",
+    re.IGNORECASE,
+)
+_ACTION_POSE_EMOTIONS: frozenset[str] = frozenset({"surprised", "naughty_grin", "walking", "happy"})
 logger = get_logger(__name__)
 PROMPT_EXAMPLE_LINES: tuple[str, ...] = (
     "SAMPLE_ONLY: The polka-dot teapot hopped over a cardboard moon!",
@@ -370,15 +382,27 @@ def validate_script_draft(
             ("missing_field", "At least 2 valid hashtags starting with '#' are required.")
         )
 
+    max_hook_words = config.settings.audience.max_hook_words
+    max_first_scene_words = config.settings.audience.max_first_scene_words
     hook_words = draft.hook.split()
-    if len(hook_words) < 2 or len(hook_words) > 16:
+    if len(hook_words) < 2 or len(hook_words) > max_hook_words:
         tagged_errors.append(
             (
                 "hook_timing",
-                f"Opening hook has {len(hook_words)} words; keep between 2 and 16 words "
-                "so the hook lands within the first 2 seconds.",
+                f"Opening hook has {len(hook_words)} words; keep between 2 and {max_hook_words} "
+                "words (never a slow intro).",
             )
         )
+    if _GREETING_OPENING_RE.search(draft.hook):
+        tagged_errors.append(
+            (
+                "hook_timing",
+                "Opening hook must start with a funny, surprising, or curious action line—"
+                "never a greeting like 'Hello' or 'Hi friends'.",
+            )
+        )
+
+    min_scenes = config.settings.audience.min_scenes
     if not draft.scenes or draft.scenes[0].scene_number != 1:
         tagged_errors.append(
             ("structure", "Scenes must start at scene_number=1 with an opening scene.")
@@ -391,6 +415,33 @@ def validate_script_draft(
                 (
                     "structure",
                     f"Scene numbers must be sequential 1..{len(draft.scenes)}, got {actual_nums}.",
+                )
+            )
+        first_scene = draft.scenes[0]
+        first_words = first_scene.line.split()
+        if len(first_words) > max_first_scene_words:
+            tagged_errors.append(
+                (
+                    "hook_timing",
+                    f"First scene has {len(first_words)} words "
+                    f"(max {max_first_scene_words} words); "
+                    "keep scene 1 short, punchy, and action-packed.",
+                )
+            )
+        if _GREETING_OPENING_RE.search(first_scene.line):
+            tagged_errors.append(
+                (
+                    "hook_timing",
+                    "First scene line must not be a greeting—start with immediate funny or "
+                    "curious action.",
+                )
+            )
+        if len(draft.scenes) < min_scenes:
+            tagged_errors.append(
+                (
+                    "structure",
+                    f"Script has {len(draft.scenes)} scenes; write {min_scenes}-"
+                    f"{config.settings.audience.max_scenes} short scenes (5-10 words each).",
                 )
             )
 
@@ -415,23 +466,23 @@ def validate_script_draft(
     max_words = config.settings.audience.max_spoken_words
     word_count = draft.spoken_word_count
     if word_count < min_words:
-        shortfall = max(80, min_words + 5) - word_count
-        extra_scenes = max(2, min(8, (shortfall + 8) // 9))
+        shortfall = max(78, min_words + 6) - word_count
+        extra_scenes = max(1, min(6, (shortfall + 6) // 7))
         tagged_errors.append(
             (
                 "word_count",
                 f"Spoken word count is {word_count} words (target range: {min_words}-{max_words} "
-                f"words, about 100 words). Add {extra_scenes} more scenes/lines (~{shortfall}+ "
-                "more spoken words) before the lesson.",
+                f"words, ideal 70-95 words). Add {extra_scenes} short scenes (~{shortfall}+ "
+                "more words) before the lesson.",
             )
         )
     elif word_count > max_words:
-        excess = word_count - 120
+        excess = max(5, word_count - max(88, (min_words + max_words) // 2))
         tagged_errors.append(
             (
                 "word_count",
                 f"Spoken word count is {word_count} words (target range: {min_words}-{max_words} "
-                f"words, about 100 words). Trim or combine scenes to cut about {excess} words.",
+                f"words, ideal 70-95 words). Trim scenes to cut about {excess} words.",
             )
         )
 
@@ -468,8 +519,26 @@ def validate_script_draft(
         approved_backgrounds=approved_backgrounds,
     )
     tagged_errors.extend(cast_errors)
+    if draft.scenes and draft.scenes[0].emotion not in _ACTION_POSE_EMOTIONS:
+        cast_warnings.append(
+            f"Hook pose note: Scene 1 uses '{draft.scenes[0].emotion}'; prefer immediate action "
+            "pose (surprised, naughty_grin, walking, happy)."
+        )
     for warning_msg in cast_warnings:
         logger.warning("%s", warning_msg)
+
+    raw_avoid_hooks = topic.metadata.get("avoid_hook_types") if topic.metadata else None
+    if isinstance(raw_avoid_hooks, (list, tuple, set)):
+        avoid_set = {str(h) for h in raw_avoid_hooks if h}
+        if draft.hook_type in avoid_set:
+            unused = [h for h in ALLOWED_HOOK_TYPES if h not in avoid_set]
+            tagged_errors.append(
+                (
+                    "hook_diversity",
+                    f"hook_type '{draft.hook_type}' was already used in this batch. "
+                    f"Pick one of: {', '.join(unused or ALLOWED_HOOK_TYPES)}.",
+                )
+            )
 
     # 5. Copyrighted IP & brands blocklist
     if config.settings.safety.block_copyrighted_terms:

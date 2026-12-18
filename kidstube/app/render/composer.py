@@ -232,6 +232,8 @@ class SceneComposer:
         self,
         scene: SceneLine,
         primary_id: str,
+        *,
+        fallback_candidates: list[str] | tuple[str, ...] = (),
     ) -> str | None:
         haystack = f"{scene.visual_prompt} {scene.line}".lower()
         for char in self._config.character_bible.characters:
@@ -239,6 +241,10 @@ class SceneComposer:
                 continue
             if char.name.lower() in haystack:
                 return char.id
+        if scene.scene_number >= 2:
+            for cid in fallback_candidates:
+                if cid != primary_id and cid in self._approved_characters:
+                    return cid
         return None
 
     def compose_scene(
@@ -248,34 +254,41 @@ class SceneComposer:
         output_path: Path,
         width: int = 1080,
         height: int = 1920,
+        *,
+        fallback_companions: list[str] | tuple[str, ...] = (),
     ) -> VisualAsset:
         """Compose a single 1080x1920 scene keeping top badge and bottom caption areas clear."""
         bg_rec = self._select_background(
             f"{scene.location} {scene.visual_prompt} {scene.action_hint} {script_title}",
             fallback_index=max(0, scene.scene_number - 1),
         )
-        bg_img = Image.open(self._assets_dir / bg_rec.relative_path)
+        bg_abs_path = self._assets_dir / bg_rec.relative_path
+        bg_img = Image.open(bg_abs_path)
         canvas = _fit_background(bg_img, width=width, height=height).convert("RGBA")
 
         desired_pose = infer_pose_for_scene(scene)
         primary_rec = self._select_character_pose(
             scene.speaker_id, desired_pose, scene_number=scene.scene_number
         )
-        secondary_id = self._detect_secondary_character(scene, primary_id=scene.speaker_id)
+        secondary_id = self._detect_secondary_character(
+            scene, primary_id=scene.speaker_id, fallback_candidates=fallback_companions
+        )
 
         placements: list[CharacterPlacement] = []
+        listener_scale = float(self._config.settings.render.listener_scale_factor)
         if secondary_id is None:
             placements.append(
                 CharacterPlacement(
                     character_id=scene.speaker_id,
                     pose=primary_rec.pose or desired_pose,
                     asset_path=self._assets_dir / primary_rec.relative_path,
-                    cx_ratio=0.50,
-                    bottom_y_ratio=0.68,
-                    max_height_ratio=0.45,
+                    cx_ratio=0.45,
+                    bottom_y_ratio=0.63,
+                    max_height_ratio=0.44,
                     flip_horizontal=(scene.scene_number % 2 == 0 and desired_pose == "walking"),
                 )
             )
+            secondary_layer: dict[str, object] | None = None
         else:
             sec_rec = self._select_character_pose(
                 secondary_id, "happy", scene_number=scene.scene_number
@@ -285,9 +298,9 @@ class SceneComposer:
                     character_id=scene.speaker_id,
                     pose=primary_rec.pose or desired_pose,
                     asset_path=self._assets_dir / primary_rec.relative_path,
-                    cx_ratio=0.33,
-                    bottom_y_ratio=0.68,
-                    max_height_ratio=0.42,
+                    cx_ratio=0.30,
+                    bottom_y_ratio=0.63,
+                    max_height_ratio=0.41,
                     flip_horizontal=False,
                 )
             )
@@ -296,18 +309,28 @@ class SceneComposer:
                     character_id=secondary_id,
                     pose=sec_rec.pose or "happy",
                     asset_path=self._assets_dir / sec_rec.relative_path,
-                    cx_ratio=0.71,
-                    bottom_y_ratio=0.67,
-                    max_height_ratio=0.35,
+                    cx_ratio=0.65,
+                    bottom_y_ratio=0.61,
+                    max_height_ratio=round(0.41 * listener_scale, 3),
                     flip_horizontal=True,
                 )
             )
+            secondary_layer = {
+                "character_id": secondary_id,
+                "pose": placements[1].pose,
+                "asset_id": sec_rec.asset_id,
+                "asset_path": str(placements[1].asset_path),
+                "cx_ratio": placements[1].cx_ratio,
+                "bottom_y_ratio": placements[1].bottom_y_ratio,
+                "max_height_ratio": placements[1].max_height_ratio,
+                "flip_horizontal": placements[1].flip_horizontal,
+            }
 
-        # Keep bottom caption band (y >= 0.72 * height) clear for burned-in Pillow captions
-        caption_safe_top = int(height * 0.70)
+        # Keep bottom caption safe band clear for burned-in highlighted captions
+        caption_safe_top = int(height * 0.64)
         for placement in placements:
             sprite = Image.open(placement.asset_path)
-            max_w = int(width * (0.72 if len(placements) == 1 else 0.48))
+            max_w = int(width * (0.68 if len(placements) == 1 else 0.45))
             max_h = int(height * placement.max_height_ratio)
             fitted = _fit_character_sprite(
                 sprite,
@@ -318,22 +341,24 @@ class SceneComposer:
             paste_x = int(width * placement.cx_ratio) - fitted.width // 2
             paste_x = max(20, min(width - fitted.width - 20, paste_x))
             paste_y = min(int(height * placement.bottom_y_ratio), caption_safe_top) - fitted.height
-            paste_y = max(195, paste_y)
+            paste_y = max(int(height * 0.10), paste_y)
             canvas.alpha_composite(fitted, dest=(paste_x, paste_y))
 
-        # Top speaker badge (cleanly above stage)
+        # Top speaker badge (cleanly inside top/right safe margins)
         draw = ImageDraw.Draw(canvas)
         speaker = self._config.character_bible.get_character(scene.speaker_id)
-        badge_font = load_storybook_font(42)
+        badge_font = load_storybook_font(max(14, int(round(38 * width / 1080.0))))
+        safe_x1 = max(24, int(round(width * 0.04)))
+        safe_x2 = min(width - 24, int(round(width * 0.82)))
         draw.rounded_rectangle(
-            [(70, 75), (width - 70, 170)],
-            radius=36,
+            [(safe_x1, int(height * 0.04)), (safe_x2, int(height * 0.09))],
+            radius=max(12, int(round(32 * width / 1080.0))),
             fill="#FFFFFF",
             outline=OUTLINE,
-            width=5,
+            width=max(2, int(round(4 * width / 1080.0))),
         )
         draw.text(
-            (width // 2, 122),
+            ((safe_x1 + safe_x2) // 2, int(height * 0.065)),
             f"{self._config.character_bible.channel_name}  •  {speaker.name}",
             fill=OUTLINE,
             font=badge_font,
@@ -374,6 +399,21 @@ class SceneComposer:
                 "background_status": bg_rec.status,
                 "secondary_character_id": secondary_id,
                 "fallbacks": fallbacks,
+                "layers": {
+                    "background_path": str(bg_abs_path),
+                    "speaker_name": speaker.name,
+                    "speaker": {
+                        "character_id": scene.speaker_id,
+                        "pose": placements[0].pose,
+                        "asset_id": primary_rec.asset_id,
+                        "asset_path": str(placements[0].asset_path),
+                        "cx_ratio": placements[0].cx_ratio,
+                        "bottom_y_ratio": placements[0].bottom_y_ratio,
+                        "max_height_ratio": placements[0].max_height_ratio,
+                        "flip_horizontal": placements[0].flip_horizontal,
+                    },
+                    "secondary": secondary_layer,
+                },
             },
         )
 
@@ -508,13 +548,16 @@ class SceneComposer:
         )
 
         scene_assets: list[VisualAsset] = []
+        cast_order = list(script.characters_used)
         for scene in script.scenes:
+            companions = [cid for cid in cast_order if cid != scene.speaker_id]
             asset = self.compose_scene(
                 scene=scene,
                 script_title=script.title,
                 output_path=images_dir / f"scene_{scene.scene_number:02d}.png",
                 width=width,
                 height=height,
+                fallback_companions=companions,
             )
             scene_assets.append(asset)
 

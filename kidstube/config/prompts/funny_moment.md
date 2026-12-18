@@ -1,5 +1,4 @@
 ### Format Guidance: Funny Moment
 - Topic: **{topic_title}** — {topic_theme}
-- Lead with an instant visual comedy hook in the first 2 seconds (e.g., mystery crumbs, wobbly stack, silly mix-up).
-- Let Trixy or Bobo trigger a harmless, giggly escalation with a cheerful clue, honest ownership or gentle laughter, and a warm friend hug at the end.
-- Keep slapstick completely safe, gentle, and never mean-spirited or frightening.
+- Open immediately with visual comedy in a `<= 8`-word `hook` and short Scene 1 (`<= 8` words, action pose `surprised`/`naughty_grin`/`walking` — never a greeting).
+- Build 8–10 punchy scenes (5–10 words each, 70–95 words total): a silly harmless mix-up (small clear problem), one peak giggle beat with Bobo or Trixy, a fitting catchphrase used once, a sweet apology/fix, and one short line kids can shout along!

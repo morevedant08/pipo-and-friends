@@ -22,6 +22,7 @@ from app.pipeline.runner import (
     prepare_video_script_stage,
 )
 from app.providers.factory import ProviderRegistry, build_providers
+from app.render.bgm import resolve_music_style
 from app.safety.checker import FrameSafetyChecker
 from app.schemas.pipeline import (
     BatchCheckpoint,
@@ -29,6 +30,8 @@ from app.schemas.pipeline import (
     BatchRunSummary,
     BatchVideoMetadata,
 )
+from app.scripts.variety import StoredScriptRef, draft_to_ref, load_recent_script_refs
+from app.topics.selector import select_diverse_batch_seeds
 from app.visuals.assets import MANIFEST_FILENAME, assert_approved_assets_available
 
 logger = get_logger(__name__)
@@ -145,6 +148,7 @@ def run_batch_pipeline(
         item.batch_index: item for item in checkpoint.items if _is_item_valid_on_disk(item)
     }
     seeds = config.settings.topics.evergreen_seeds
+    selected_seeds = select_diverse_batch_seeds(seeds, n)
     formats = config.formats.formats
 
     newly_rendered = 0
@@ -157,6 +161,10 @@ def run_batch_pipeline(
         "total_sec": 0.0,
     }
     model_load_timings: dict[str, float] = {}
+
+    db_history = load_recent_script_refs(session, limit=config.settings.safety.similarity_window)
+    batch_refs: list[StoredScriptRef] = []
+    used_hook_types: set[str] = set()
 
     # Stage A: generate & validate all pending scripts while LLM is loaded once in GPU VRAM
     prepared_jobs: list[tuple[int, str | None, PreparedScriptJob]] = []
@@ -171,11 +179,15 @@ def run_batch_pipeline(
             )
             continue
 
-        seed = seeds[idx % len(seeds)] if seeds else None
+        seed = selected_seeds[idx] if idx < len(selected_seeds) else None
         seed_id = seed.id if seed else None
         chosen_format = format_override
-        if chosen_format is None and idx >= len(seeds) and formats:
+        if chosen_format is None and seed is None and formats:
             chosen_format = formats[idx % len(formats)].id
+
+        extra_meta: dict[str, Any] = {"camera_preset_index": idx}
+        if used_hook_types and len(used_hook_types) < 7:
+            extra_meta["avoid_hook_types"] = sorted(used_hook_types)
 
         logger.info("Generating script for batch item %d/%d (seed=%s)...", idx + 1, n, seed_id)
         try:
@@ -186,7 +198,9 @@ def run_batch_pipeline(
                 format_override=chosen_format,
                 work_root_dir=work_root,
                 providers=active_providers,
+                recent_scripts=[*db_history, *batch_refs],
                 failure_dir=resolved_out / "failures",
+                extra_topic_metadata=extra_meta,
             )
         except TopicSkippedError as exc:
             _record_skip(
@@ -202,6 +216,8 @@ def run_batch_pipeline(
             checkpoint.updated_at = datetime.now(UTC).isoformat()
             _atomic_write_text(checkpoint_path, checkpoint.model_dump_json(indent=2))
             raise
+        used_hook_types.add(prepared.script_draft.hook_type)
+        batch_refs.append(draft_to_ref(prepared.script_draft))
         prepared_jobs.append((idx, seed_id, prepared))
 
     llm_load_sec = getattr(active_providers.llm, "last_model_load_sec", None)
@@ -220,12 +236,15 @@ def run_batch_pipeline(
             seed_id,
             prepared.script_draft.title,
         )
+        item_music = resolve_music_style(config.settings.render.bgm_style, batch_index=idx)
         try:
             execution = complete_video_render_stage(
                 config=config,
                 session=session,
                 prepared=prepared,
                 frame_checker=frame_checker,
+                music_style=item_music,
+                batch_index=idx,
             )
         except TopicSkippedError as exc:
             if not keep_work_dirs and prepared.run_dir.exists():
@@ -301,6 +320,7 @@ def run_batch_pipeline(
             scene_timings=execution.scene_timings,
             caption_timings=execution.caption_timings,
             scene_composition=execution.scene_composition,
+            quality_tags=execution.quality_tags,
             created_at=datetime.now(UTC).isoformat(),
         )
         _atomic_write_text(final_meta, meta.model_dump_json(indent=2))

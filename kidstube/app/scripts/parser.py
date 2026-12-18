@@ -55,6 +55,16 @@ ALLOWED_LOCATIONS: tuple[str, ...] = (
 
 MOTION_EFFECT_CYCLE: tuple[str, ...] = ("zoom_in", "pan_left", "pan_right", "bounce")
 
+CAMERA_SEQUENCES: tuple[tuple[str, ...], ...] = (
+    ("zoom_in", "pan_left", "bounce", "pan_right", "zoom_out"),
+    ("pan_right", "bounce", "zoom_in", "pan_left", "zoom_out"),
+    ("bounce", "pan_right", "zoom_out", "pan_left", "zoom_in"),
+    ("zoom_out", "pan_left", "bounce", "zoom_in", "pan_right"),
+    ("pan_left", "zoom_in", "pan_right", "bounce", "zoom_out"),
+    ("zoom_in", "bounce", "pan_right", "zoom_out", "pan_left"),
+    ("bounce", "zoom_in", "pan_left", "zoom_out", "pan_right"),
+)
+
 _RENDER_ONLY_SCENE_KEYS = {
     "motion_effect",
     "scale",
@@ -71,7 +81,8 @@ _MOTION_SYNONYMS = {
     "zoom": "zoom_in",
     "zoom_in": "zoom_in",
     "zoomin": "zoom_in",
-    "zoom_out": "zoom_in",
+    "zoom_out": "zoom_out",
+    "zoomout": "zoom_out",
     "push_in": "zoom_in",
     "pan_left": "pan_left",
     "panleft": "pan_left",
@@ -639,6 +650,20 @@ def normalize_motion_effect(raw_value: Any, scene_index: int = 0) -> str:
         return MOTION_EFFECT_CYCLE[scene_index % len(MOTION_EFFECT_CYCLE)]
     norm = _slug_norm(raw_value)
     return _MOTION_SYNONYMS.get(norm, MOTION_EFFECT_CYCLE[scene_index % len(MOTION_EFFECT_CYCLE)])
+
+
+def assign_camera_sequence(draft: ScriptDraft, preset_index: int = 0) -> ScriptDraft:
+    """Assign varied, non-repeating camera moves across scenes using a preset rotation."""
+    seq = CAMERA_SEQUENCES[preset_index % len(CAMERA_SEQUENCES)]
+    updated_scenes: list[SceneLine] = []
+    prev_motion: str | None = None
+    for idx, scene in enumerate(draft.scenes):
+        motion = seq[idx % len(seq)]
+        if prev_motion == motion:
+            motion = seq[(idx + 1) % len(seq)]
+        prev_motion = motion
+        updated_scenes.append(scene.model_copy(update={"motion_effect": motion}))
+    return draft.model_copy(update={"scenes": updated_scenes})
 
 
 def assign_render_defaults(draft: ScriptDraft) -> ScriptDraft:

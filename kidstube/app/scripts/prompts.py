@@ -35,13 +35,13 @@ def load_prompt_template(name: str, config_dir: Path | None = None) -> str:
 
 
 FORMAT_SCENE_TARGETS: dict[str, str] = {
-    "moral_mini_story": "10 to 12 scenes (minimum 10 scenes)",
-    "rhyme_song": "8 to 10 short rhyming lines/scenes (minimum 8 lines)",
-    "quiz_time": "8 to 12 scenes (minimum 8 scenes)",
-    "fun_fact": "9 to 12 scenes (minimum 9 scenes)",
-    "good_habits": "9 to 12 scenes (minimum 9 scenes)",
-    "funny_moment": "9 to 12 scenes (minimum 9 scenes)",
-    "festival_seasonal": "9 to 12 scenes (minimum 9 scenes)",
+    "moral_mini_story": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "rhyme_song": "8 to 10 short rhyming scenes/lines (minimum 8 scenes, 5-10 words each)",
+    "quiz_time": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "fun_fact": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "good_habits": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "funny_moment": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
+    "festival_seasonal": "8 to 10 scenes (minimum 8 scenes, 5-10 words each)",
 }
 
 
@@ -83,6 +83,15 @@ def build_script_prompt(
     elif isinstance(raw_meta_notes, str) and raw_meta_notes.strip():
         notes.append(raw_meta_notes.strip())
 
+    hook_hint = topic.metadata.get("hook_type_hint") if topic.metadata else None
+    if isinstance(hook_hint, str) and hook_hint.strip() in ALLOWED_HOOK_TYPES:
+        notes.append(f"Use hook_type '{hook_hint.strip()}' for strong batch variety.")
+
+    avoid_hooks = topic.metadata.get("avoid_hook_types") if topic.metadata else None
+    if isinstance(avoid_hooks, (list, tuple, set)) and avoid_hooks:
+        blocked_str = ", ".join(sorted(str(h) for h in avoid_hooks))
+        notes.append(f"Do NOT reuse hook_type values already used in this batch: {blocked_str}.")
+
     variety_block = ""
     if notes:
         bullet_notes = "\n".join(f"- {note}" for note in notes)
@@ -121,6 +130,10 @@ def build_script_prompt(
         max_words_per_sentence=audience.max_words_per_sentence,
         min_spoken_words=min_words,
         max_spoken_words=max_words,
+        min_scenes=audience.min_scenes,
+        max_scenes=audience.max_scenes,
+        max_hook_words=audience.max_hook_words,
+        max_first_scene_words=audience.max_first_scene_words,
         min_duration_sec=format_cfg.target_duration_sec[0],
         max_duration_sec=format_cfg.target_duration_sec[1],
         format_scene_target=format_scene_target,

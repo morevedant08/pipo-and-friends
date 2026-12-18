@@ -9,8 +9,12 @@ audience:
   target_age_max: 7
   reading_level: "ages_4_7_simple"
   max_words_per_sentence: 10
-  min_spoken_words: 75
-  max_spoken_words: 150
+  min_spoken_words: 68
+  max_spoken_words: 100
+  min_scenes: 8
+  max_scenes: 10
+  max_hook_words: 8
+  max_first_scene_words: 8
 
 providers:
   # Real heavy providers executed on Kaggle GPU (implemented across Phases 2-3)
@@ -40,37 +44,161 @@ topics:
       theme: "Sharing toys makes building towers twice as tall and twice as fun"
       format: "moral_mini_story"
       category: "evergreen"
+      hook_type_hint: "conflict_hook"
     - id: "why_stars_twinkle"
       title: "Why Do Stars Twinkle in the Night Sky?"
       theme: "Simple kid-friendly science about twinkling starlight through Earth's air"
       format: "fun_fact"
       category: "evergreen"
+      hook_type_hint: "curiosity_question"
     - id: "trixy_cookie_crumbs"
       title: "Trixy and the Trail of Blueberry Crumbs"
       theme: "Telling the truth right away instead of hiding small mistakes"
       format: "funny_moment"
       category: "evergreen"
+      hook_type_hint: "mystery_giggle"
     - id: "wash_hands_song"
       title: "Bubbly Soap Twenty-Second Handwash Song"
       theme: "Healthy habit of washing muddy paws before snack time"
       format: "good_habits"
       category: "evergreen"
+      hook_type_hint: "action_challenge"
     - id: "hoot_animal_quiz"
       title: "Professor Hoot's Sleepy Animal Quiz"
       theme: "Guessing which animal sleeps standing up or upside down"
       format: "quiz_time"
       category: "evergreen"
+      hook_type_hint: "riddle_quiz"
+    - id: "kindness_counting_rhyme"
+      title: "One Warm Smile Counting Rhyme"
+      theme: "Bouncy counting rhyme about sharing toys and polite words"
+      format: "rhyme_song"
+      category: "evergreen"
+      hook_type_hint: "singalong_hook"
+    - id: "lantern_festival_share"
+      title: "Glowing Paper Lanterns Side by Side"
+      theme: "Sharing glowing lanterns and tying ribbons together for a warm festival"
+      format: "festival_seasonal"
+      category: "trend_seasonal"
+      hook_type_hint: "festive_wonder"
+    - id: "missing_rainbow_chalk"
+      title: "The Missing Rainbow Sidewalk Chalk"
+      theme: "Honest apology and drawing a giant mural side by side"
+      format: "moral_mini_story"
+      category: "evergreen"
+      hook_type_hint: "mystery_giggle"
+    - id: "two_paws_swing"
+      title: "Counting Turns on the Sunny Swing"
+      theme: "Fair turn-taking by counting to ten keeps playground smiles bright"
+      format: "moral_mini_story"
+      category: "evergreen"
+      hook_type_hint: "conflict_hook"
+    - id: "butterflies_taste_feet"
+      title: "How Butterflies Taste Bright Flowers"
+      theme: "Butterflies taste sweet flower nectar using tiny sensors on their feet"
+      format: "fun_fact"
+      category: "evergreen"
+      hook_type_hint: "curiosity_question"
+    - id: "rainbow_sunbeams"
+      title: "Where Rainbows Hide Seven Colours"
+      theme: "Tiny floating raindrops split bright sunlight into seven rainbow bands"
+      format: "fun_fact"
+      category: "evergreen"
+      hook_type_hint: "curiosity_question"
+    - id: "float_or_sink_quiz"
+      title: "Guess What Floats in the Splash Tub"
+      theme: "Comparing hollow light pumpkins and heavy smooth stones in water"
+      format: "quiz_time"
+      category: "evergreen"
+      hook_type_hint: "riddle_quiz"
+    - id: "starry_night_animals_quiz"
+      title: "Who Wakes Up Under Twinkling Stars?"
+      theme: "Learning about owls, fireflies, and daytime meadow friends"
+      format: "quiz_time"
+      category: "evergreen"
+      hook_type_hint: "riddle_quiz"
+    - id: "wobbly_pancake_flip"
+      title: "Bobo's Giant Sky-High Pancake Flip"
+      theme: "Laughing off clumsy kitchen flips and asking friends to catch cleanly"
+      format: "funny_moment"
+      category: "evergreen"
+      hook_type_hint: "action_challenge"
+    - id: "grumpo_missing_hat"
+      title: "Grumpo Searches for His On-Head Hat"
+      theme: "Looking everywhere for a sunny yellow hat already sitting on his head"
+      format: "funny_moment"
+      category: "evergreen"
+      hook_type_hint: "mystery_giggle"
+    - id: "cleanup_choo_choo"
+      title: "Thirty-Second Toy Cleanup Choo-Choo"
+      theme: "Turning messy floor cleanup into a cheerful helper train game"
+      format: "good_habits"
+      category: "evergreen"
+      hook_type_hint: "action_challenge"
+    - id: "sparkly_tooth_brushing"
+      title: "Brush Away Sleepy Sugar Specs"
+      theme: "Gentle circle toothbrushing routine keeps bedtime smiles shiny and bright"
+      format: "good_habits"
+      category: "evergreen"
+      hook_type_hint: "singalong_hook"
+    - id: "weather_wiggle_chant"
+      title: "Sunny Hop, Raindrop Drop Chant"
+      theme: "Matching playful movement steps to sunny breezes and gentle pitter-patter rain"
+      format: "rhyme_song"
+      category: "evergreen"
+      hook_type_hint: "singalong_hook"
+    - id: "colour_garden_beat"
+      title: "Red Berry, Blue Sky Clapping Song"
+      theme: "Clapping along to find bright red berries, yellow suns, and green leaves"
+      format: "rhyme_song"
+      category: "evergreen"
+      hook_type_hint: "singalong_hook"
+    - id: "spring_seed_planting"
+      title: "Watering Tiny Sunflower Seeds"
+      theme: "Planting sunflower seeds together with patience, sunshine, and gentle watering cans"
+      format: "festival_seasonal"
+      category: "trend_seasonal"
+      hook_type_hint: "festive_wonder"
+    - id: "cozy_autumn_scarf"
+      title: "Sharing Cozy Scarves on Crispy Walks"
+      theme: "Gathering bright fallen gold leaves and sharing warm scarves outdoors"
+      format: "festival_seasonal"
+      category: "trend_seasonal"
+      hook_type_hint: "festive_wonder"
 
 render:
   width: 1080
   height: 1920
-  fps: 30
+  fps: 24
   min_duration_sec: 30
-  max_duration_sec: 60
-  title_card_sec: 2.0
-  outro_card_sec: 2.0
-  caption_max_words_per_chunk: 4
+  max_duration_sec: 45
+  title_card_sec: 0.0
+  outro_card_sec: 0.8
+  initial_silence_sec: 0.15
+  inter_speaker_pause_sec: 0.20
+  same_speaker_pause_sec: 0.10
+  final_pause_sec: 0.25
+  voice_speed_multiplier: 1.0
+  caption_style: "highlight_pill_safe"
+  caption_max_words_per_chunk: 3
+  caption_safe_left_frac: 0.04
+  caption_safe_right_frac: 0.82
+  caption_safe_top_frac: 0.10
+  caption_safe_bottom_frac: 0.78
+  motion_style: "bob_squash_sway"
+  speaking_bob_px: 12.0
+  speaking_squash_amp: 0.075
+  speaking_sway_px: 12.0
+  listener_dim_factor: 0.68
+  listener_scale_factor: 0.78
+  scene_transition_sec: 0.20
   bgm_volume_db: -20.0
+  bgm_style: "auto"
+  bgm_target_below_voice_db: 20.0
+  min_voice_over_bgm_db: 6.0
+  enable_bgm_ducking: true
+  sfx_enabled: true
+  sfx_volume_db: -15.0
   video_codec: "libx264"
   audio_codec: "aac"
   crf: 21

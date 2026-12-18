@@ -63,6 +63,13 @@ class MockLLMProvider(LLMProvider):
         draft = self._build_script_for_format(
             topic, format_cfg, bible, language, variant_index=variant_idx
         )
+        avoid_raw = topic.metadata.get("avoid_hook_types") if topic.metadata else None
+        if isinstance(avoid_raw, (list, tuple, set)):
+            avoid_set = {str(h) for h in avoid_raw}
+            if draft.hook_type in avoid_set:
+                hint = topic.metadata.get("hook_type_hint") if topic.metadata else None
+                if isinstance(hint, str) and hint not in avoid_set:
+                    draft = draft.model_copy(update={"hook_type": hint})
         logger.info(
             "MockLLMProvider generated script '%s' (%d words, %.1fs est, variant=%d)",
             draft.title,
@@ -123,13 +130,15 @@ class MockLLMProvider(LLMProvider):
         bible: CharacterBible,
         line: str,
         caption: str,
-        setting: str,
+        emotion: str,
+        location: str,
         action: str,
         motion: str,
     ) -> SceneLine:
         char = bible.get_character(char_id)
         visual_prompt = (
-            f"{char.fixed_image_prompt}, {setting}, {action}, {bible.art_style.prompt_suffix}"
+            f"{char.fixed_image_prompt}, {emotion} in {location}, {action}, "
+            f"{bible.art_style.prompt_suffix}"
         )
         return SceneLine(
             scene_number=scene_number,
@@ -137,6 +146,8 @@ class MockLLMProvider(LLMProvider):
             speaker_name=char.name,
             line=line,
             on_screen_caption=caption,
+            emotion=emotion,
+            location=location,
             visual_prompt=visual_prompt,
             action_hint=action,
             motion_effect=motion,  # type: ignore[arg-type]
@@ -162,73 +173,67 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Wait! Why do stars twinkle up high? Ooh, let's find out!",
+                hook="Wait! Why do stars wink right back?",
                 hook_type="curiosity_question",
                 scenes=[
                     self._scene(
-                        1,
-                        "pipo",
-                        bible,
-                        "Look up, Luna! That tiny star keeps blinking at us tonight! "
-                        "Is it winking hello?",
-                        "Look! The star is blinking!",
-                        "sunny twilight meadow under big starry sky",
-                        "pointing upward excitedly with scarf fluttering",
-                        "zoom_in",
+                        1, "pipo", bible,
+                        "That bright star just blinked at us!",
+                        "Star blinked!", "surprised", "night_sky",
+                        "pointing upward excitedly at starry sky", "zoom_in",
                     ),
                     self._scene(
-                        2,
-                        "luna",
-                        bible,
-                        "Fun fact time! Stars always shine steady and bright. "
-                        "Earth's breezy air wiggles their light!",
-                        "Fun fact time! Air wiggles starlight!",
-                        "glowing starry hilltop with swirling gentle wind ribbons",
-                        "smiling calmly and pointing to star mark on ear",
-                        "pan_left",
+                        2, "bobo", bible,
+                        "Oopsie! Did a cloud tickle the tiny star?",
+                        "Cloud tickle star?", "surprised", "night_sky",
+                        "squinting gently up at sky", "pan_left",
                     ),
                     self._scene(
-                        3,
-                        "bobo",
-                        bible,
-                        "Whoa! So moving air makes starlight dance? "
-                        "Oopsie! I tried to wink back at it!",
-                        "Moving air makes stars dance!",
-                        "soft grass hill with laughing friends under stars",
-                        "giggling clumsily while waving big gentle paws",
-                        "bounce",
+                        3, "luna", bible,
+                        "Fun fact time! Stars always shine steady bright.",
+                        "Stars shine steady!", "talking", "night_sky",
+                        "pointing warmly toward steady light", "bounce",
                     ),
                     self._scene(
-                        4,
-                        "luna",
-                        bible,
-                        "Yes, Bobo! Warm air and cool air bend the light as it travels down!",
-                        "Breezy air bends the light!",
-                        "pastel night sky showing gentle glowing starbeams",
-                        "drawing glowing arc in the air happily",
-                        "pan_right",
+                        4, "pipo", bible,
+                        "Wait! Then why does its light wiggle so fast?",
+                        "Why does light wiggle?", "talking", "night_sky",
+                        "tilting furry fox ears curiously", "pan_right",
                     ),
                     self._scene(
-                        5,
-                        "pipo",
-                        bible,
-                        "Stars stay bright and steady all night. "
-                        "Our breezy sky gives them a sparkly wiggle!",
-                        "Sky air makes stars sparkle!",
-                        "cozy starry meadow with friends smiling together",
-                        "waving cheerfully at the camera",
-                        "zoom_in",
+                        5, "luna", bible,
+                        "Breezy warm and cool air bends the starlight.",
+                        "Air bends starlight!", "talking", "night_sky",
+                        "tracing gentle wind wave with paw", "zoom_in",
+                    ),
+                    self._scene(
+                        6, "bobo", bible,
+                        "Haha! The wind makes stars do a silly wiggle dance!",
+                        "Wind dance stars!", "happy", "night_sky",
+                        "doing goofy hippo wiggle giggle", "pan_left",
+                    ),
+                    self._scene(
+                        7, "luna", bible,
+                        "Yes! Steady stars shimmer safely high above Earth.",
+                        "Steady stars shimmer!", "happy", "night_sky",
+                        "smiling calmly beside friends", "bounce",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Breeze makes stars twinkle bright!",
+                        "Breeze makes stars twinkle!", "happy", "night_sky",
+                        "cheering cheerfully at the camera", "pan_right",
                     ),
                 ],
                 lesson_or_fact=(
                     "Stars shine steady, and moving air around Earth makes them appear to twinkle."
                 ),
                 description=(
-                    "Pipo and Bobo wonder why stars blink at night, and Luna explains the simple "
-                    "science! Original kids' Short from Pipo & Friends."
+                    "Pipo and Bobo wonder why stars blink at night, and Luna explains how Earth's "
+                    "air bends starlight! Original kids' Short from Pipo & Friends."
                 ),
                 hashtags=["#PipoAndFriends", "#KidsScience", "#FunFactsForKids", "#Shorts"],
-                estimated_duration_sec=43.0,
+                estimated_duration_sec=36.0,
             )
 
         if fmt_id == "quiz_time":
@@ -236,72 +241,65 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Hoo-hoo! Can you guess which cozy animal sleeps upside down?",
+                hook="Which animal hangs upside down to snooze?",
                 hook_type="riddle_quiz",
                 scenes=[
                     self._scene(
-                        1,
-                        "professor_hoot",
-                        bible,
-                        "Quiz time, little explorers! "
-                        "Is it a sleepy bat, a green frog, or a bouncy duck?",
-                        "Bat, frog, or duck?",
-                        "sunny treehouse classroom with colorful chalkboard",
-                        "adjusting round glasses and pointing feather",
-                        "zoom_in",
+                        1, "professor_hoot", bible,
+                        "Bat, frog, or yellow duck? Shout fast!",
+                        "Bat, frog, duck?", "surprised", "classroom",
+                        "holding up three big picture cards", "zoom_in",
                     ),
                     self._scene(
-                        2,
-                        "pipo",
-                        bible,
-                        "Ooh, let's find out! Think fast now! "
-                        "Three, two, one! Ready to shout your guess?",
-                        "Three, two, one! Guess!",
-                        "bright meadow clearing with question bubbles",
-                        "tapping chin curiously with big bright eyes",
-                        "bounce",
+                        2, "bobo", bible,
+                        "Oopsie! Maybe a fluffy duck sleeps hanging from trees?",
+                        "Duck on a branch?", "naughty_grin", "classroom",
+                        "imagining funny duck pose while giggling", "bounce",
                     ),
                     self._scene(
-                        3,
-                        "bobo",
-                        bible,
-                        "Oopsie! Frogs hop on lily pads and ducks float. "
-                        "Could it be the little bat?",
-                        "Could it be the bat?",
-                        "sunny pond edge with cheerful lily pads",
-                        "thinking gently with finger on round chin",
-                        "pan_left",
+                        3, "pipo", bible,
+                        "Haha, Bobo! Ducks splash, frogs hop on lily pads.",
+                        "Ducks splash, frogs hop!", "happy", "garden",
+                        "smiling beside pond doodle card", "pan_left",
                     ),
                     self._scene(
-                        4,
-                        "luna",
-                        bible,
-                        "Fun fact time! Yes, it is the sleepy bat! "
-                        "Tiny bats hang upside down safely!",
-                        "It is the sleepy bat!",
-                        "cozy starry branch silhouette with cute smiling bat",
-                        "raising paws happily to reveal answer",
-                        "pan_right",
+                        4, "professor_hoot", bible,
+                        "Now count fast! Three, two, one, guess!",
+                        "Three, two, one!", "talking", "classroom",
+                        "counting briskly with brown wing", "pan_right",
                     ),
                     self._scene(
-                        5,
-                        "professor_hoot",
-                        bible,
-                        "Hoo-hoo! Great guessing, friends! "
-                        "Keep asking bright questions every single sunny day!",
-                        "Hoo-hoo! Great job, friends!",
-                        "cheerful treehouse porch with confetti stars",
-                        "cheering warmly with wings spread",
-                        "zoom_in",
+                        5, "luna", bible,
+                        "Fun fact time! Tiny sleepy bats hang upside down!",
+                        "Bats hang upside down!", "happy", "night_sky",
+                        "pointing kindly to starry branch", "zoom_in",
+                    ),
+                    self._scene(
+                        6, "bobo", bible,
+                        "Whoa! They stay tucked up high like cozy berries!",
+                        "Tucked up high!", "surprised", "night_sky",
+                        "nodding with round amazed eyes", "pan_left",
+                    ),
+                    self._scene(
+                        7, "professor_hoot", bible,
+                        "Hoo-hoo! Can you guess how fast you learn?",
+                        "Great guessing!", "happy", "classroom",
+                        "adjusting round glasses warmly", "bounce",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Sleepy bats hang tight tonight!",
+                        "Bats hang tight!", "happy", "classroom",
+                        "cheering cheerfully with raised paws", "pan_right",
                     ),
                 ],
-                lesson_or_fact="Bats hang upside down to rest safely high up and take off quickly.",
+                lesson_or_fact="Bats hang upside down safely high up to rest and glide cleanly.",
                 description=(
-                    "Play a quick animal quiz with Professor Hoot, Pipo, and Luna! "
+                    "Play a quick animal quiz with Professor Hoot, Pipo, Bobo, and Luna! "
                     "Educational Shorts for ages 4-7."
                 ),
                 hashtags=["#PipoAndFriends", "#KidsQuiz", "#AnimalFacts", "#Shorts"],
-                estimated_duration_sec=43.0,
+                estimated_duration_sec=36.0,
             )
 
         if fmt_id == "funny_moment":
@@ -309,73 +307,67 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Uh-oh! Who ate all the blueberry cookies? Look at those crumbs!",
+                hook="Who ate all our yummy blueberry cookies?",
                 hook_type="mystery_giggle",
                 scenes=[
                     self._scene(
-                        1,
-                        "bobo",
-                        bible,
-                        "Oopsie! The cookie jar is totally empty! "
-                        "Who took all our yummy blueberry treats?",
-                        "Cookie jar is empty!",
-                        "sunny picnic blanket with an empty glass cookie jar",
-                        "scratching head gently with surprised wide eyes",
-                        "zoom_in",
+                        1, "bobo", bible,
+                        "Wait! Every sweet cookie vanished right now!",
+                        "Cookies vanished!", "surprised", "kitchen",
+                        "peeking wide-eyed into empty jar", "zoom_in",
                     ),
                     self._scene(
-                        2,
-                        "trixy",
-                        bible,
-                        "Wasn't me! Maybe a sleepy wind goblin flew in "
-                        "and ate every single cookie!",
-                        "Wasn't me! A goblin?",
-                        "picnic lawn with bright blue crumbs on Trixy's nose",
-                        "giggling nervously while hiding striped tail behind back",
-                        "pan_left",
+                        2, "trixy", bible,
+                        "Wasn't me... maybe a hungry breeze ate them all!",
+                        "Hungry breeze?", "naughty_grin", "kitchen",
+                        "hiding paws shyly behind striped tail", "pan_left",
                     ),
                     self._scene(
-                        3,
-                        "pipo",
-                        bible,
-                        "Wait, Trixy! Look closely at your nose! "
-                        "Bright blue crumbs lead right to you!",
-                        "Blue crumbs on your nose!",
-                        "close-up sunny grass showing blue crumb trail",
-                        "pointing kindly with a funny surprised smile",
-                        "bounce",
+                        3, "pipo", bible,
+                        "Ooh! Blue crumbs go straight to your nose!",
+                        "Blue crumbs on nose!", "surprised", "kitchen",
+                        "following trail of blue cookie crumbs", "bounce",
                     ),
                     self._scene(
-                        4,
-                        "trixy",
-                        bible,
-                        "Okay, it was me! I got too hungry. I am truly sorry, sweet Bobo!",
-                        "Okay, it was me! Sorry!",
-                        "sunny picnic mat with apologetic smile",
-                        "holding paws politely in honest apology",
-                        "pan_right",
+                        4, "bobo", bible,
+                        "Haha! Even your fuzzy raccoon whiskers turned bright blue!",
+                        "Blue whiskers giggle!", "happy", "kitchen",
+                        "giggling warmly at blue smudge", "pan_right",
                     ),
                     self._scene(
-                        5,
-                        "bobo",
-                        bible,
-                        "Thanks for telling the truth, Trixy! "
-                        "Let's help bake a fresh warm batch together!",
-                        "Let's bake together!",
-                        "warm cozy kitchen table with mixing bowl and happy friends",
-                        "offering big friendly hug and warm smile",
-                        "zoom_in",
+                        5, "trixy", bible,
+                        "Okay, it was me! Sorry I nibbled without asking.",
+                        "Sorry I nibbled!", "sad", "kitchen",
+                        "offering sweet honest apology bow", "zoom_in",
+                    ),
+                    self._scene(
+                        6, "luna", bible,
+                        "Telling the truth right away fixes goofy snack mistakes!",
+                        "Truth fixes mistakes!", "talking", "kitchen",
+                        "smiling gently with mixing spoons", "pan_left",
+                    ),
+                    self._scene(
+                        7, "bobo", bible,
+                        "Let's wash whiskers and bake a warm batch together!",
+                        "Bake together!", "happy", "kitchen",
+                        "passing pastel mixing bowl cheerfully", "bounce",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Always tell the truth, friend!",
+                        "Tell the truth!", "happy", "kitchen",
+                        "clapping paws beside cookie tray", "pan_right",
                     ),
                 ],
                 lesson_or_fact=(
                     "Telling the truth right away builds trust and fixes mistakes with friends."
                 ),
                 description=(
-                    "Trixy tells a silly fib about missing cookies until blue crumbs give her away!"
-                    " A gentle lesson in honesty from Pipo & Friends."
+                    "Trixy tells a silly cookie fib until bright blue crumbs give her away! "
+                    "Honesty Shorts from Pipo & Friends."
                 ),
                 hashtags=["#PipoAndFriends", "#HonestyForKids", "#KidsStories", "#Shorts"],
-                estimated_duration_sec=43.0,
+                estimated_duration_sec=36.0,
             )
 
         if fmt_id == "good_habits":
@@ -383,74 +375,67 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Muddy paws before snack time? Wait! Let's wash up super fast!",
+                hook="Wait! Muddy paws cannot grab shiny apples!",
                 hook_type="action_challenge",
                 scenes=[
                     self._scene(
-                        1,
-                        "bobo",
-                        bible,
-                        "Oopsie! My paws got super muddy digging flowers! "
-                        "Can I grab a crunchy red apple?",
-                        "Muddy paws before snack!",
-                        "sunny garden porch next to shiny apple basket",
-                        "holding up cute mud-speckled paws",
-                        "zoom_in",
+                        1, "bobo", bible,
+                        "Look at my super muddy garden paws!",
+                        "Muddy paws!", "surprised", "garden",
+                        "holding up big mud-speckled paws", "zoom_in",
                     ),
                     self._scene(
-                        2,
-                        "pipo",
-                        bible,
-                        "Ooh, let's find out how soap bubbles help! "
-                        "Scrub palms, fingers, and thumbs nice and slow!",
-                        "Scrub bubbles front and back!",
-                        "bright pastel sink area with giant floating soap bubbles",
-                        "showing bubbly paws happily",
-                        "pan_right",
+                        2, "grumpo", bible,
+                        "Mine! Hey, that mud splatter tickled my nose!",
+                        "Mud tickled nose!", "naughty_grin", "garden",
+                        "wiping tiny mud spot with funny frown", "bounce",
                     ),
                     self._scene(
-                        3,
-                        "grumpo",
-                        bible,
-                        "Mine! I want the biggest foam crown! "
-                        "Hey, washing paws is actually pretty fun!",
-                        "Biggest bubble is fun!",
-                        "playful wash station filled with rainbow bubbles",
-                        "making funny big foam crown while smiling slightly",
-                        "bounce",
+                        3, "pipo", bible,
+                        "Ooh, let's find out how fast bubbles clean paws!",
+                        "Bubble race time!", "happy", "kitchen",
+                        "pumping fluffy soap bubbles into sink", "pan_left",
                     ),
                     self._scene(
-                        4,
-                        "luna",
-                        bible,
-                        "Fun fact time! Twenty seconds of bubbly soap "
-                        "washes tiny hidden germs right away!",
-                        "Twenty seconds washes germs!",
-                        "sparkling sink counter with clock showing twenty seconds",
-                        "pointing at cheerful bubble timer",
-                        "pan_left",
+                        4, "bobo", bible,
+                        "Haha! Now I wear a giant white bubble beard!",
+                        "Giant bubble beard!", "happy", "kitchen",
+                        "giggling with soapy foam beard", "pan_right",
                     ),
                     self._scene(
-                        5,
-                        "pipo",
-                        bible,
-                        "Rinse with clean water and pat dry! "
-                        "Now sparkling clean paws can enjoy snacks!",
-                        "Clean paws, happy snacks!",
-                        "cheerful sunny picnic table with sparkling clean paws",
-                        "sharing shiny apples with friends",
-                        "zoom_in",
+                        5, "luna", bible,
+                        "Scrub palms, backs, and thumbs for twenty happy seconds.",
+                        "Scrub twenty seconds!", "talking", "kitchen",
+                        "guiding gentle soapy circles", "zoom_in",
+                    ),
+                    self._scene(
+                        6, "grumpo", bible,
+                        "Whoa! Soap bubbles washed all tiny germs right away!",
+                        "Germs washed away!", "happy", "kitchen",
+                        "admiring shiny clean teal paws", "pan_left",
+                    ),
+                    self._scene(
+                        7, "bobo", bible,
+                        "Clean water rinse and pat dry with our towel.",
+                        "Rinse and pat dry!", "walking", "kitchen",
+                        "drying clean hippo paws happily", "bounce",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Soap and scrub, clean paws win!",
+                        "Soap, scrub, clean paws!", "happy", "kitchen",
+                        "sharing crisp apples together", "pan_right",
                     ),
                 ],
                 lesson_or_fact=(
-                    "Washing hands with soap for twenty seconds washes away germs before eating."
+                    "Washing hands with soap for twenty seconds washes away germs before snacks."
                 ),
                 description=(
-                    "Bobo, Pipo, and Grumpo turn handwashing before snacks into bubbly fun! "
-                    "Healthy habits for kids."
+                    "Bobo, Pipo, and Grumpo turn washing muddy paws into bubbly fun! "
+                    "Healthy habits Shorts for kids."
                 ),
                 hashtags=["#PipoAndFriends", "#GoodHabits", "#KidsLearning", "#Shorts"],
-                estimated_duration_sec=43.0,
+                estimated_duration_sec=36.0,
             )
 
         if fmt_id == "rhyme_song":
@@ -458,74 +443,67 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Ooh, let's find out! Clap your paws and sing a bright kindness rhyme!",
+                hook="Clap twice! Can kindness rhyme wake sleepy toys?",
                 hook_type="singalong_hook",
                 scenes=[
                     self._scene(
-                        1,
-                        "pipo",
-                        bible,
-                        "One kind smile wakes up the sun. "
-                        "Sharing one toy makes playtime twice as fun!",
-                        "One smile wakes the sun!",
-                        "sunny yellow meadow with musical notes floating",
-                        "clapping paws rhythmically with scarf bouncing",
-                        "bounce",
+                        1, "pipo", bible,
+                        "Clap two paws and wake the sun!",
+                        "Wake the sun!", "happy", "garden",
+                        "clapping rhythmically on daisy hill", "bounce",
                     ),
                     self._scene(
-                        2,
-                        "luna",
-                        bible,
-                        "Two gentle words like please and thank you. "
-                        "Brighten up a friend the whole day through!",
-                        "Please and thank you!",
-                        "lavender flower garden with floating pastel music notes",
-                        "dancing gently with star-marked ear swaying",
-                        "pan_left",
+                        2, "grumpo", bible,
+                        "Wait! My toy cart got stuck in mud!",
+                        "Cart stuck in mud!", "sad", "garden",
+                        "tugging tiny red toy cart", "pan_left",
                     ),
                     self._scene(
-                        3,
-                        "bobo",
-                        bible,
-                        "Oopsie! When blocks fall down on the floor. "
-                        "Three helping paws stack up even more!",
-                        "Helping paws stack more!",
-                        "cozy sunny playroom rug with colorful wooden blocks",
-                        "scooping blocks cheerfully with big gentle arms",
-                        "zoom_in",
+                        3, "bobo", bible,
+                        "Oopsie! One gentle push flipped my puddle hat!",
+                        "Flipped hat giggle!", "happy", "garden",
+                        "laughing gently with floppy sunhat", "pan_right",
                     ),
                     self._scene(
-                        4,
-                        "grumpo",
-                        bible,
-                        "Mine turns into ours when we play along. "
-                        "Even grumpy little monsters love this happy song!",
-                        "Mine turns into ours!",
-                        "playroom corner with rainbow banner and smiling friends",
-                        "tapping foot happily despite silly frown",
-                        "pan_right",
+                        4, "luna", bible,
+                        "Two warm words like please and thank you brightens days.",
+                        "Please and thank you!", "talking", "garden",
+                        "helping push cart together smoothly", "zoom_in",
                     ),
                     self._scene(
-                        5,
-                        "pipo",
-                        bible,
-                        "Clap, smile, share, and wave hooray! "
-                        "Kindness helps Pipo and Friends win every single day!",
-                        "Kindness wins every day!",
-                        "bright meadow celebration with confetti stars",
-                        "waving cheerfully with friends",
-                        "zoom_in",
+                        5, "grumpo", bible,
+                        "Mine turns to ours when kind paws push free!",
+                        "Mine turns to ours!", "happy", "garden",
+                        "smiling as toy cart rolls clear", "pan_left",
+                    ),
+                    self._scene(
+                        6, "pipo", bible,
+                        "Ooh, let's find out how sweet three smiles shine!",
+                        "Three smiles shine!", "walking", "garden",
+                        "marching playfully down sunny path", "bounce",
+                    ),
+                    self._scene(
+                        7, "luna", bible,
+                        "Four soft hops bring friends together every day.",
+                        "Hop together daily!", "happy", "garden",
+                        "doing cheerful bunny beat hop", "pan_right",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Clap, smile, share all day!",
+                        "Clap, smile, share!", "happy", "garden",
+                        "cheering loudly with rainbow notes", "zoom_in",
                     ),
                 ],
                 lesson_or_fact=(
-                    "Simple polite words and sharing turns make playtime joyful for everyone."
+                    "Polite words and lending a helping paw make playtime joyful for everyone."
                 ),
                 description=(
-                    "Sing along with Pipo, Luna, Bobo, and Grumpo in this cheerful kindness rhyme! "
+                    "Sing along with Pipo, Luna, Bobo, and Grumpo in this upbeat kindness rhyme! "
                     "Original kids' Short."
                 ),
                 hashtags=["#PipoAndFriends", "#KidsRhyme", "#KindnessSong", "#Shorts"],
-                estimated_duration_sec=44.0,
+                estimated_duration_sec=36.0,
             )
 
         if fmt_id == "festival_seasonal":
@@ -533,74 +511,67 @@ class MockLLMProvider(LLMProvider):
                 title=topic.title,
                 format_id=fmt_id,
                 language=language,
-                hook="Look at all these warm paper lanterns! Why is everyone smiling today?",
+                hook="Who lit all these floating rainbow lanterns?",
                 hook_type="festive_wonder",
                 scenes=[
                     self._scene(
-                        1,
-                        "luna",
-                        bible,
-                        "Fun fact time! During joyful light festivals, "
-                        "families share bright lanterns and sweet treats!",
-                        "Lanterns and sweet treats!",
-                        "twilight courtyard glowing with warm colorful paper lanterns",
-                        "holding glowing yellow paper lantern gently",
-                        "zoom_in",
+                        1, "luna", bible,
+                        "Glowing paper lanterns fill our whole warm yard!",
+                        "Lanterns fill the yard!", "surprised", "festive_courtyard",
+                        "gazing happily at glowing paper lanterns", "zoom_in",
                     ),
                     self._scene(
-                        2,
-                        "bobo",
-                        bible,
-                        "Oopsie! My lantern ribbon got tangled up! "
-                        "Could someone help me tie a neat bow?",
-                        "Oopsie! Tangled ribbon!",
-                        "festive porch with colorful ribbons and paper stars",
-                        "holding colorful ribbon bundle clumsily",
-                        "bounce",
+                        2, "bobo", bible,
+                        "Oopsie! My lantern bow got tangled round my ears!",
+                        "Bow on ears giggle!", "naughty_grin", "festive_courtyard",
+                        "blushing playfully with ribbon loop", "bounce",
                     ),
                     self._scene(
-                        3,
-                        "pipo",
-                        bible,
-                        "Ooh, let's find out! Hold this warm corner "
-                        "while I tie the green ribbon tight!",
-                        "Let's tie it together!",
-                        "lantern crafting table with paper stars and glue",
-                        "tying neat bow happily with green scarf waving",
-                        "pan_left",
+                        3, "grumpo", bible,
+                        "Haha! Wait, you look like a giant gift box!",
+                        "Gift box hippo!", "happy", "festive_courtyard",
+                        "giggling kindly while helping untangle bow", "pan_left",
                     ),
                     self._scene(
-                        4,
-                        "grumpo",
-                        bible,
-                        "Mine! Wait, your lantern shines brighter beside mine! "
-                        "Let's hang all our lanterns together!",
-                        "Brighter together!",
-                        "glowing courtyard stringing rainbow lanterns side by side",
-                        "hanging teal lantern right beside Pipo's yellow lantern",
-                        "pan_right",
+                        4, "pipo", bible,
+                        "Ooh, let's find out! Hold this warm gold corner.",
+                        "Hold warm corner!", "talking", "festive_courtyard",
+                        "tying neat satin ribbon neatly", "pan_right",
                     ),
                     self._scene(
-                        5,
-                        "pipo",
-                        bible,
-                        "Happy cozy festival, friends! Sharing warm light "
-                        "and kindness makes every season sparkle bright!",
-                        "Share warm light and kindness!",
-                        "starry festive garden lit with warm glowing lanterns",
-                        "cheering together under twinkling paper lanterns",
-                        "zoom_in",
+                        5, "grumpo", bible,
+                        "Mine looks bright, and yours shines brighter beside it!",
+                        "Brighter side by side!", "happy", "festive_courtyard",
+                        "hanging teal lantern next to gold lantern", "zoom_in",
+                    ),
+                    self._scene(
+                        6, "luna", bible,
+                        "Lantern festivals celebrate gratitude, kind neighbours, and cozy light.",
+                        "Celebrate cozy light!", "talking", "festive_courtyard",
+                        "pointing proudly to twinkling garland", "pan_left",
+                    ),
+                    self._scene(
+                        7, "bobo", bible,
+                        "Now our courtyard sparkles warmer for every friend here!",
+                        "Courtyard sparkles bright!", "happy", "festive_courtyard",
+                        "smiling brightly beneath rainbow string", "bounce",
+                    ),
+                    self._scene(
+                        8, "pipo", bible,
+                        "Say it together! Share warm light with friends!",
+                        "Share warm light!", "happy", "festive_courtyard",
+                        "waving cheerfully under lanterns", "pan_right",
                     ),
                 ],
                 lesson_or_fact=(
-                    "Festivals celebrate kindness, teamwork, and sharing joyful light with friends."
+                    "Festivals celebrate kindness, teamwork, and sharing warm light with friends."
                 ),
                 description=(
                     f"{topic.theme}. Celebrate together with Pipo & Friends in a warm "
                     "seasonal Short!"
                 ),
                 hashtags=["#PipoAndFriends", "#KidsFestival", "#KindnessCounts", "#Shorts"],
-                estimated_duration_sec=43.0,
+                estimated_duration_sec=36.0,
             )
 
         # Default: moral_mini_story
@@ -608,71 +579,65 @@ class MockLLMProvider(LLMProvider):
             title=topic.title,
             format_id=fmt_id,
             language=language,
-            hook="Look at Grumpo guarding every block! Will anyone help build the tower?",
+            hook="Watch out! Grumpo's tall tower is wobbling!",
             hook_type="conflict_hook",
             scenes=[
                 self._scene(
-                    1,
-                    "grumpo",
-                    bible,
-                    "Mine! All red, yellow, and blue blocks are mine! I can build high alone!",
-                    "Mine! All blocks are mine!",
-                    "bright sunny playroom floor with colorful wooden blocks",
-                    "hugging pile of wooden blocks with funny grumpy frown",
-                    "zoom_in",
+                    1, "grumpo", bible,
+                    "Hold on! Why is my block tower leaning?",
+                    "Tower leaning!", "surprised", "playroom",
+                    "grabbing tall shaky wooden block stack", "zoom_in",
                 ),
                 self._scene(
-                    2,
-                    "bobo",
-                    bible,
-                    "Oopsie! Your tall tower just wobbled sideways! "
-                    "Let's help catch all the falling blocks!",
-                    "Oopsie! Tower wobbled!",
-                    "playroom rug with wooden blocks wobbling gently",
-                    "reaching out kindly with big soft paws",
-                    "bounce",
+                    2, "grumpo", bible,
+                    "Mine! Keep away, every colourful block belongs to me!",
+                    "Blocks are mine!", "naughty_grin", "playroom",
+                    "hugging colourful wooden blocks close", "pan_left",
                 ),
                 self._scene(
-                    3,
-                    "pipo",
-                    bible,
-                    "Ooh, let's find out! When friends share blocks, "
-                    "we build towers twice as strong!",
-                    "Sharing builds twice as strong!",
-                    "cheerful sunlit playroom with friends stacking blocks together",
-                    "placing bright block carefully on shared tower",
-                    "pan_left",
+                    3, "bobo", bible,
+                    "Oopsie! One red cube landed square on my tummy!",
+                    "Block bounced on tummy!", "happy", "playroom",
+                    "giggling softly as foam cube bounces", "bounce",
                 ),
                 self._scene(
-                    4,
-                    "luna",
-                    bible,
-                    "Look how steady our wide base looks now! "
-                    "Teamwork makes every colourful bridge stay safe!",
-                    "Teamwork makes towers steady!",
-                    "sunlit playroom showing colorful wide block castle base",
-                    "smiling warmly while stacking lavender and gold blocks",
-                    "pan_right",
+                    4, "pipo", bible,
+                    "Ooh, let's find out why the narrow base tipped!",
+                    "Why did it tip?", "talking", "playroom",
+                    "kneeling beside wooden block base", "pan_right",
                 ),
                 self._scene(
-                    5,
-                    "grumpo",
-                    bible,
-                    "Whoa! Our shared castle touched the puffy clouds! "
-                    "Sharing really is way more fun!",
-                    "Sharing is way more fun!",
-                    "playroom filled with tall rainbow block castle and smiling friends",
-                    "smiling proudly next to giant shared castle",
-                    "zoom_in",
+                    5, "luna", bible,
+                    "When friends share blocks, wide castles stand super steady!",
+                    "Wide castles stay steady!", "talking", "playroom",
+                    "placing wide blue foundation blocks", "zoom_in",
+                ),
+                self._scene(
+                    6, "grumpo", bible,
+                    "Whoa! Together our rainbow castle nearly touches ceiling clouds!",
+                    "Rainbow castle rises!", "surprised", "playroom",
+                    "stepping back amazed beside friends", "pan_left",
+                ),
+                self._scene(
+                    7, "bobo", bible,
+                    "Sharing turns makes every tall game twice as joyful!",
+                    "Sharing feels great!", "happy", "playroom",
+                    "giving friendly thumbs-up gesture", "bounce",
+                ),
+                self._scene(
+                    8, "pipo", bible,
+                    "Say it together! Share and build strong friends!",
+                    "Share and build!", "happy", "playroom",
+                    "cheering beside tall shared tower", "pan_right",
                 ),
             ],
             lesson_or_fact=(
-                "Sharing toys with friends lets everyone build bigger, happier games together."
+                "Sharing toys with friends lets everyone build stronger, happier games together."
             ),
             description=(
                 f"{topic.theme}. Join Pipo, Grumpo, Luna, and Bobo for a gentle story about "
                 "sharing! 100% original kids' Short from Pipo & Friends."
             ),
             hashtags=["#PipoAndFriends", "#SharingIsCaring", "#KidsMoralStory", "#Shorts"],
-            estimated_duration_sec=43.0,
+            estimated_duration_sec=36.0,
         )

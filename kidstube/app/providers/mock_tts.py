@@ -90,6 +90,13 @@ class MockTTSProvider(TTSProvider):
         script: ScriptDraft,
         bible: CharacterBible,
         output_dir: Path,
+        *,
+        initial_silence_sec: float = 0.15,
+        inter_speaker_pause_sec: float = 0.20,
+        same_speaker_pause_sec: float = 0.10,
+        final_pause_sec: float = 0.25,
+        voice_speed_multiplier: float = 1.0,
+        min_voice_sec: float = 30.5,
     ) -> VoiceSynthesisResult:
         output_dir.mkdir(parents=True, exist_ok=True)
         audio_dir = output_dir / "audio"
@@ -102,18 +109,26 @@ class MockTTSProvider(TTSProvider):
         for scene in script.scenes:
             segments.append((scene.scene_number, scene.speaker_id, scene.line))
 
-        combined_samples: list[int] = []
+        combined_samples: list[int] = _silence_samples(initial_silence_sec)
         word_timings: list[WordTiming] = []
         scene_timings: list[SceneAudioTiming] = []
         line_metrics: list[VoiceLineMetric] = []
-        cursor_sec = 0.0
+        voice_ids_used: dict[str, str] = {}
+        voice_speeds_used: dict[str, float] = {}
+        cursor_sec = len(combined_samples) / SAMPLE_RATE
         word_counter = 0
 
         for seg_idx, (scene_number, speaker_id, text) in enumerate(segments):
             char = bible.get_character(speaker_id)
             pitch_hz = float(char.voice_style.pitch_hz)
-            # Target ~135 WPM (about 0.44s per word including short inter-word gap)
-            sec_per_word = 60.0 / float(char.voice_style.speaking_rate_wpm)
+            speed_mult = max(0.70, min(1.30, float(voice_speed_multiplier)))
+            effective_wpm = max(80.0, float(char.voice_style.speaking_rate_wpm) * speed_mult)
+            sec_per_word = 60.0 / effective_wpm
+            voice_ids_used.setdefault(speaker_id, f"mock_sine_{int(pitch_hz)}hz")
+            base_spd = char.voice_style.kokoro_speed or (
+                char.voice_style.speaking_rate_wpm / 135.0
+            )
+            voice_speeds_used.setdefault(speaker_id, round(base_spd * speed_mult, 2))
 
             seg_start = cursor_sec
             speech_samples: list[int] = []
@@ -160,8 +175,16 @@ class MockTTSProvider(TTSProvider):
                 )
             )
 
-            # Brief natural pause between scenes (extra pause after final scene for outro card)
-            pause_sec = 0.45 if seg_idx < len(segments) - 1 else 0.80
+            # 150-250ms natural pause when speakers switch; brisk breath on same speaker
+            if seg_idx < len(segments) - 1:
+                next_speaker_id = segments[seg_idx + 1][1]
+                pause_sec = (
+                    inter_speaker_pause_sec
+                    if next_speaker_id != speaker_id
+                    else same_speaker_pause_sec
+                )
+            else:
+                pause_sec = final_pause_sec
             pause_samples = _silence_samples(pause_sec)
             seg_samples.extend(pause_samples)
             cursor_sec += len(pause_samples) / SAMPLE_RATE
@@ -180,8 +203,7 @@ class MockTTSProvider(TTSProvider):
                 )
             )
 
-        # Guarantee Shorts 30-60s minimum floor gently if a short custom test script runs
-        min_voice_sec = 30.5
+        # Guarantee Shorts 30-45s minimum floor gently if a short custom test script runs
         if cursor_sec < min_voice_sec:
             pad_samples = _silence_samples(min_voice_sec - cursor_sec)
             combined_samples.extend(pad_samples)
@@ -208,4 +230,6 @@ class MockTTSProvider(TTSProvider):
             language=script.language,
             sample_rate=SAMPLE_RATE,
             line_metrics=line_metrics,
+            voice_ids_used=voice_ids_used,
+            voice_speeds_used=voice_speeds_used,
         )

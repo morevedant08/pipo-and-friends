@@ -2,86 +2,84 @@ formats:
   - id: "moral_mini_story"
     name: "Moral Mini-Story"
     description: "Short story where one character faces a small everyday dilemma (sharing, honesty, kindness) and learns a gentle lesson."
-    target_duration_sec: [35, 55]
-    word_count_range: [80, 140]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 2.0
     preferred_characters: ["pipo", "grumpo", "trixy", "bobo"]
     structure:
-      - "2-second hook introducing the funny problem"
-      - "Mischief or mistake happens (never scary)"
-      - "Gentle funny consequence"
-      - "Warm lesson and friendly wrap-up"
+      - "Immediate punchy action/conflict hook (max 8 words, within 0.5s, NOT a greeting)"
+      - "Small clear problem & playful mischief (never scary)"
+      - "One funny gentle consequence moment + natural catchphrase once"
+      - "Warm resolution + short repeatable line kids can say along"
 
   - id: "rhyme_song"
     name: "Rhyme & Mini-Song"
     description: "Bouncy rhythmic chant or original mini-rhyme teaching counting, colours, shapes, or kindness."
-    target_duration_sec: [32, 50]
-    word_count_range: [75, 130]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.5
     preferred_characters: ["pipo", "luna", "bobo"]
     structure:
-      - "Catchy rhythmic opener"
-      - "2-3 simple rhyming stanzas with playful actions"
-      - "Cheerful repeat-after-me ending"
+      - "Punchy rhythmic action opener (max 8 words, NOT a greeting)"
+      - "Playful problem + one giggly beat + natural catchphrase once"
+      - "Gentle resolution + short cheer-along line kids can repeat"
 
   - id: "quiz_time"
     name: "Quiz Time"
     description: "Professor Hoot asks a playful riddle or 3-choice kid quiz with a short pause to guess before revealing the answer."
-    target_duration_sec: [32, 52]
-    word_count_range: [75, 130]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.5
     preferred_characters: ["professor_hoot", "pipo", "luna"]
     structure:
-      - "Professor Hoot hook question"
-      - "Clues from Pipo or Luna"
-      - "3-2-1 countdown pause for kids to guess"
-      - "Fun reveal + mini fact"
+      - "Surprising or curious riddle hook (max 8 words, NOT a greeting)"
+      - "Small puzzle + one funny guess/reaction + catchphrase once"
+      - "3-2-1 countdown & joyful reveal + repeatable kid takeaway"
 
   - id: "fun_fact"
     name: "Fun Fact"
     description: "Pipo asks a curious question about animals, space, or nature and Luna explains one surprising kid-friendly fact."
-    target_duration_sec: [32, 50]
-    word_count_range: [75, 135]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.5
     preferred_characters: ["pipo", "luna", "bobo"]
     structure:
-      - "Curious 'Wait, why?' hook"
-      - "Luna's simple visual explanation"
-      - "Silly reaction from Bobo or Pipo"
-      - "Memorable one-line takeaway"
+      - "Curious 'Wait, why?' hook (max 8 words, immediate action, NOT a greeting)"
+      - "Small wonder/problem + funny Bobo/Pipo reaction + catchphrase once"
+      - "Clear gentle answer + short repeatable line kids can echo"
 
   - id: "good_habits"
     name: "Good Habits"
     description: "Playful demonstration of an everyday habit like brushing teeth, washing hands, tidying toys, or saying please."
-    target_duration_sec: [34, 54]
-    word_count_range: [80, 140]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.5
     preferred_characters: ["pipo", "bobo", "grumpo"]
     structure:
-      - "Relatable messy or sleepy moment hook"
-      - "Step-by-step fun routine"
-      - "Happy high-five finish"
+      - "Funny messy/sleepy action hook (max 8 words, NOT a greeting)"
+      - "Clear everyday habit problem + playful goof + catchphrase once"
+      - "Gentle healthy fix + short repeatable habit chant for kids"
 
   - id: "funny_moment"
     name: "Funny Moment"
     description: "Silly slapstick-light mix-up with Bobo or Trixy that ends in giggles and a small sweet takeaway."
-    target_duration_sec: [30, 48]
-    word_count_range: [75, 125]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.2
     preferred_characters: ["bobo", "trixy", "pipo", "grumpo"]
     structure:
-      - "Instant visual comedy hook"
-      - "Playful escalation"
-      - "Funny harmless surprise + apology or giggle"
+      - "Instant funny action hook (max 8 words, NOT a greeting)"
+      - "Small silly mix-up + giggly escalation + catchphrase once"
+      - "Gentle apology/resolution + short happy repeat-along line"
 
   - id: "festival_seasonal"
     name: "Festival & Seasonal"
     description: "Warm seasonal celebration highlighting kindness, colours, gratitude, nature, or family traditions."
-    target_duration_sec: [35, 55]
-    word_count_range: [80, 140]
+    target_duration_sec: [30, 45]
+    word_count_range: [68, 100]
     rotation_weight: 1.0
     preferred_characters: ["pipo", "luna", "bobo", "professor_hoot"]
     structure:
-      - "Festive visual hook"
-      - "Simple explanation of why friends celebrate"
-      - "Shared joyful activity"
+      - "Surprising festive action hook (max 8 words, NOT a greeting)"
+      - "Small seasonal hiccup + funny helper moment + catchphrase once"
+      - "Warm shared celebration + short repeatable kindness cheer"

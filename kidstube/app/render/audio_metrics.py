@@ -177,6 +177,36 @@ def sys_byteorder_is_big() -> bool:
     return sys.byteorder == "big"
 
 
+def find_first_active_speech_sec(
+    wav_path: Path,
+    *,
+    peak_threshold: float = 0.015,
+    window_sec: float = 0.02,
+    scan_limit_sec: float = 5.0,
+) -> float | None:
+    """Return timestamp (seconds) of the first active speech window in a 16-bit PCM WAV."""
+    with wave.open(str(wav_path), "rb") as wf:
+        channels = max(wf.getnchannels(), 1)
+        sample_width = wf.getsampwidth()
+        sr = max(wf.getframerate(), 1)
+        if sample_width != 2:
+            return None
+        max_frames = min(wf.getnframes(), int(round(scan_limit_sec * sr)))
+        raw = wf.readframes(max_frames)
+    if not raw:
+        return None
+    arr = array.array("h")
+    arr.frombytes(raw)
+    if arr and sys_byteorder_is_big():
+        arr.byteswap()
+    step = max(1, int(round(sr * window_sec))) * channels
+    for start_idx in range(0, len(arr), step):
+        seg = arr[start_idx : start_idx + step]
+        if seg and (max(abs(s) for s in seg) / 32767.0) >= peak_threshold:
+            return round((start_idx // channels) / float(sr), 3)
+    return None
+
+
 def resample_wav_to_mono_pcm16(
     src_path: Path,
     dst_path: Path,

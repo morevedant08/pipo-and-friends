@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 from app.core.config import ConfigBundle
@@ -68,10 +69,28 @@ def synthesize_voice_track(
     output_dir: Path,
 ) -> VoiceSynthesisResult:
     """Synthesize character narration audio, validate loudness/duration, and return timings."""
+    ren = config.settings.render
+    sig_params = inspect.signature(tts_provider.synthesize_script).parameters
+    extra_kwargs: dict[str, float] = {}
+    if "initial_silence_sec" in sig_params:
+        extra_kwargs["initial_silence_sec"] = ren.initial_silence_sec
+    if "inter_speaker_pause_sec" in sig_params:
+        extra_kwargs["inter_speaker_pause_sec"] = ren.inter_speaker_pause_sec
+    if "same_speaker_pause_sec" in sig_params:
+        extra_kwargs["same_speaker_pause_sec"] = ren.same_speaker_pause_sec
+    if "final_pause_sec" in sig_params:
+        extra_kwargs["final_pause_sec"] = ren.final_pause_sec
+    if "voice_speed_multiplier" in sig_params:
+        extra_kwargs["voice_speed_multiplier"] = ren.voice_speed_multiplier
+    if "min_voice_sec" in sig_params:
+        extra_kwargs["min_voice_sec"] = max(
+            30.2, float(ren.min_duration_sec) - float(ren.outro_card_sec) + 0.3
+        )
     result = tts_provider.synthesize_script(
         script=script,
         bible=config.character_bible,
         output_dir=output_dir,
+        **extra_kwargs,
     )
     validate_voice_result(result, script)
     return result

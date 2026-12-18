@@ -101,6 +101,77 @@ def _valid_story_raw_dict() -> dict[str, Any]:
     }
 
 
+def _valid_8scene_story_dict() -> dict[str, Any]:
+    return {
+        "title": "Pipo Finds the Shiny Blue Pebble",
+        "format_id": "moral_mini_story",
+        "language": "en",
+        "hook": "Look at that shiny blue pebble!",
+        "hook_type": "curiosity_question",
+        "lesson": "Sharing makes every game way more fun!",
+        "description": "Pipo and friends learn why sharing shiny pebbles helps everyone smile.",
+        "hashtags": ["#kidsshort", "#sharing", "#pipoandfriends"],
+        "scenes": [
+            {
+                "speaker": "pipo",
+                "line": "That shiny blue pebble glows by flowers!",
+                "caption": "Blue pebble glows!",
+                "emotion": "surprised",
+                "location": "garden",
+            },
+            {
+                "speaker": "grumpo",
+                "line": "Mine! Wait till I roll this pebble alone!",
+                "caption": "Grumpo says mine!",
+                "emotion": "naughty_grin",
+                "location": "garden",
+            },
+            {
+                "speaker": "bobo",
+                "line": "Oopsie! My silly sneeze bounced that pebble sideways!",
+                "caption": "Pebble bounced!",
+                "emotion": "happy",
+                "location": "garden",
+            },
+            {
+                "speaker": "pipo",
+                "line": "Ooh, let's find out who rolls round rings!",
+                "caption": "Roll round rings!",
+                "emotion": "happy",
+                "location": "garden",
+            },
+            {
+                "speaker": "luna",
+                "line": "Friends draw bright chalk rings on sunny moss.",
+                "caption": "Chalk rings drawn!",
+                "emotion": "talking",
+                "location": "garden",
+            },
+            {
+                "speaker": "grumpo",
+                "line": "Hey! Taking calm turns keeps games super fair.",
+                "caption": "Taking fair turns!",
+                "emotion": "happy",
+                "location": "garden",
+            },
+            {
+                "speaker": "bobo",
+                "line": "Whee! Sharing one pebble brings giant friendly giggles!",
+                "caption": "Friendly giggles!",
+                "emotion": "happy",
+                "location": "garden",
+            },
+            {
+                "speaker": "pipo",
+                "line": "Say it together! Share and play fair!",
+                "caption": "Share and play!",
+                "emotion": "happy",
+                "location": "garden",
+            },
+        ],
+    }
+
+
 def test_parse_script_tolerates_motion_effect_synonyms_null_and_render_extras() -> None:
     payload = _valid_story_raw_dict()
     bad_effects: list[Any] = ["zoom", "pan left", None, "none"]
@@ -323,9 +394,9 @@ def test_retry_feedback_lists_allowed_options_and_recovers(
     test_config: ConfigBundle,
     tmp_path: Path,
 ) -> None:
-    bad_payload = _valid_story_raw_dict()
+    bad_payload = _valid_8scene_story_dict()
     bad_payload["scenes"][0]["emotion"] = "floating"
-    good_payload = _valid_story_raw_dict()
+    good_payload = _valid_8scene_story_dict()
 
     fake_llm = _RawFakeLLM([json.dumps(bad_payload), json.dumps(good_payload)])
     topic = TopicCandidate(
@@ -360,7 +431,7 @@ def test_script_replay_cli_pass_and_fail(
 ) -> None:
     monkeypatch.chdir(tmp_path)
 
-    good_payload = _valid_story_raw_dict()
+    good_payload = _valid_8scene_story_dict()
     good_payload["scenes"][0]["motion_effect"] = "zoom in"
     good_file = tmp_path / "good_attempt1.txt"
     good_file.write_text("```json\n" + json.dumps(good_payload) + "\n```", encoding="utf-8")
@@ -371,7 +442,7 @@ def test_script_replay_cli_pass_and_fail(
     assert "Result: PASS" in out_good
     assert "zoom_in" in out_good
 
-    bad_payload = _valid_story_raw_dict()
+    bad_payload = _valid_8scene_story_dict()
     bad_payload["scenes"][0]["emotion"] = "somersault_flip"
     bad_file = tmp_path / "bad_attempt1.txt"
     bad_file.write_text(json.dumps(bad_payload), encoding="utf-8")
@@ -592,7 +663,7 @@ def test_failure_artifacts_strip_echoed_prompt_and_write_single_prompt_file(
         "assistant\n"
         '{"title": "Broken", "scenes": [{"speaker": "unknown_person"}]}'
     )
-    good_raw = json.dumps(_valid_story_raw_dict())
+    good_raw = json.dumps(_valid_8scene_story_dict())
 
     fake_llm = _RawFakeLLM([echoed_bad, good_raw])
     topic = TopicCandidate(
@@ -638,10 +709,10 @@ def test_kaggle_failure_fixtures_have_no_secrets_and_fail_prompt_only_replay(
 
 def test_prompt_trimmed_and_has_length_and_catchphrase_rules(test_config: ConfigBundle) -> None:
     expected_fmt_notes = {
-        "moral_mini_story": "10 to 12 scenes",
+        "moral_mini_story": "8 to 10 scenes",
         "rhyme_song": "8 to 10 short rhyming",
         "quiz_time": "minimum 8 scenes",
-        "fun_fact": "minimum 9 scenes",
+        "fun_fact": "minimum 8 scenes",
     }
     for fmt_id, fmt_marker in expected_fmt_notes.items():
         topic = TopicCandidate(
@@ -658,12 +729,12 @@ def test_prompt_trimmed_and_has_length_and_catchphrase_rules(test_config: Config
             audience=test_config.settings.audience,
             config_dir=test_config.config_dir,
         )
-        assert "Write **10 to 12 scenes**" in prompt
-        assert "never below 80" in prompt
-        assert "A short script is a failure" in prompt
+        assert "Write **8 to 10 scenes**" in prompt
+        assert "70 to 95 spoken words" in prompt
+        assert "Too short or too long is a failure" in prompt
         assert "at most once per script" in prompt
         assert "stand-alone filler line" in prompt
-        assert "running total: 19 words" in prompt
+        assert "repeatable line kids can say along" in prompt
         assert fmt_marker in prompt
         # Long image-generation descriptions were trimmed from script prompt
         assert "Image base:" not in prompt
@@ -713,28 +784,28 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
     short_payload["scenes"] = [
         {
             "speaker": "pipo",
-            "line": "Wait, why do bright stars twinkle high up at night?",
+            "line": "Wait, why twinkle stars tonight?",
             "caption": "Why stars twinkle!",
-            "emotion": "curious",
+            "emotion": "surprised",
             "location": "night sky",
         },
         {
             "speaker": "luna",
-            "line": "Earth's moving air bends tiny beams of starlight coming down.",
+            "line": "Earth's moving air bends tiny starlight beams.",
             "caption": "Air bends light!",
             "emotion": "explaining",
             "location": "night sky",
         },
         {
             "speaker": "bobo",
-            "line": "That sounds like starry magic dancing across the sky!",
+            "line": "That sounds like starry magic dancing across skies!",
             "caption": "Starry light dance!",
             "emotion": "surprised",
             "location": "night sky",
         },
         {
             "speaker": "pipo",
-            "line": "Yes, cool wiggly air makes stars sparkle brightly for us!",
+            "line": "Yes, cool wiggly air makes stars sparkle bright!",
             "caption": "Wiggly air sparkles!",
             "emotion": "happy",
             "location": "night sky",
@@ -747,36 +818,36 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
     extra_scenes = [
         {
             "speaker": "luna",
-            "line": "Far out in space, every bright star shines steady and calm.",
-            "caption": "Steady stars in space!",
+            "line": "Far out in space, every star shines steady.",
+            "caption": "Steady stars!",
             "emotion": "talking",
             "location": "night sky",
         },
         {
             "speaker": "bobo",
-            "line": "Oopsie! Does warm air blow around like gentle wind?",
-            "caption": "Warm blowing wind?",
+            "line": "Oopsie! Does warm air blow around like wind?",
+            "caption": "Warm wind?",
             "emotion": "happy",
             "location": "night sky",
         },
         {
             "speaker": "luna",
-            "line": "Yes! Cool air and warm air mix up overhead.",
-            "caption": "Cool and warm mix!",
+            "line": "Yes! Cool air and warm air mix high.",
+            "caption": "Cool warm mix!",
             "emotion": "talking",
             "location": "night sky",
         },
         {
             "speaker": "pipo",
-            "line": "Now I see why stars blink like tiny golden fireflies!",
-            "caption": "Golden star fireflies!",
+            "line": "Stars blink softly like tiny bright golden fireflies!",
+            "caption": "Golden fireflies!",
             "emotion": "happy",
             "location": "night sky",
         },
         {
             "speaker": "bobo",
-            "line": "Next clear evening, let us count twinkling stars together outside!",
-            "caption": "Count stars together!",
+            "line": "Say it together! Breeze makes stars twinkle tonight!",
+            "caption": "Stars twinkle tonight!",
             "emotion": "walking",
             "location": "night sky",
         },
@@ -816,9 +887,9 @@ def test_expand_and_shorten_followup_flow_and_eval_stats(test_config: ConfigBund
     assert len(seen_script_prompts) == 2
     assert "### Hard Creative & Safety Rules" in seen_script_prompts[0]
     assert seen_script_prompts[1].startswith("Here is your script (JSON):")
-    assert "it needs at least 80" in seen_script_prompts[1]
-    assert "Keep the story and title, add" in seen_script_prompts[1]
-    assert "each 8-12 spoken words" in seen_script_prompts[1]
+    assert "target 70-95 spoken words" in seen_script_prompts[1]
+    assert "Keep the story, short <=8-word hook, and title; add" in seen_script_prompts[1]
+    assert "short scenes (6-9 words each)" in seen_script_prompts[1]
     assert "### Hard Creative & Safety Rules" not in seen_script_prompts[1]
 
     # 2. Verify too-long script (>150 words) triggers shorten follow-up and eval stats report it
@@ -1038,69 +1109,69 @@ def test_two_expand_rounds_without_consuming_regen_attempts(
     short_scenes = [
         {
             "speaker": "pipo",
-            "line": "Pipo spots tall red blocks sitting by the oak tree.",
-            "caption": "Red blocks ahead!",
-            "emotion": "curious",
+            "line": "Look! Tall red blocks wobble near trees!",
+            "caption": "Red blocks wobble!",
+            "emotion": "surprised",
             "location": "garden",
         },
         {
             "speaker": "grumpo",
-            "line": "Grumpo hugs every shiny block tightly inside both arms.",
+            "line": "Grumpo hugs every shiny block tightly inside arms.",
             "caption": "Grumpo guards blocks!",
             "emotion": "naughty_grin",
             "location": "garden",
         },
         {
             "speaker": "bobo",
-            "line": "Bobo points kindly toward the wide grassy picnic rug.",
+            "line": "Bobo points kindly toward our grassy picnic rug.",
             "caption": "Soft picnic rug!",
             "emotion": "happy",
             "location": "garden",
         },
         {
             "speaker": "luna",
-            "line": "Luna whispers gently that shared towers grow super tall.",
+            "line": "Luna whispers softly that shared towers grow tall.",
             "caption": "Shared towers grow!",
             "emotion": "talking",
             "location": "garden",
         },
         {
             "speaker": "pipo",
-            "line": "Friends stack yellow triangles softly right on top now.",
+            "line": "Friends stack yellow triangles gently right on top.",
             "caption": "Stacking yellow bricks!",
             "emotion": "happy",
             "location": "garden",
         },
         {
             "speaker": "grumpo",
-            "line": "Whoa, our colorful bridge stayed balanced in sunny breezes!",
+            "line": "Whoa, our colorful bridge stayed balanced in breezes!",
             "caption": "Balanced bright bridge!",
             "emotion": "surprised",
             "location": "garden",
         },
         {
             "speaker": "bobo",
-            "line": "Bobo places green arches near the happy flower gate.",
+            "line": "Bobo places green arches by the flower gate.",
             "caption": "Green arches placed!",
             "emotion": "walking",
             "location": "garden",
         },
         {
             "speaker": "luna",
-            "line": "Luna cheers as sparkling banners wave above the castle.",
+            "line": "Luna cheers loudly as bright castle banners wave.",
             "caption": "Castle banners wave!",
             "emotion": "happy",
             "location": "garden",
         },
         {
             "speaker": "grumpo",
-            "line": "Everyone laughs loudly because building together feels truly awesome.",
+            "line": "Friends laugh because building together feels truly awesome.",
             "caption": "Building together rules!",
             "emotion": "happy",
             "location": "garden",
         },
     ]
-    base = _valid_story_raw_dict()
+    base = _valid_8scene_story_dict()
     base["format_id"] = "moral_mini_story"
     base["hook"] = "Look at Grumpo guarding every block!"
 
@@ -1122,12 +1193,12 @@ def test_two_expand_rounds_without_consuming_regen_attempts(
     assert outcome.attempt_number == 1  # expand rounds never consume the 3 regen attempts
     assert outcome.too_short_expanded_count == 2
     assert len(outcome.word_count_history) == 3
-    assert outcome.word_count_history[0] < 75
-    assert outcome.word_count_history[1] < 75
-    assert outcome.word_count_history[2] >= 75
+    assert outcome.word_count_history[0] < 68
+    assert outcome.word_count_history[1] < 68
+    assert outcome.word_count_history[2] >= 68
     # Verify explicit scene count + word length guidance asked in expand follow-ups
-    assert "each 8-12 spoken words" in str(llm.feedbacks[1])
-    assert "each 8-12 spoken words" in str(llm.feedbacks[2])
+    assert "short scenes (6-9 words each)" in str(llm.feedbacks[1])
+    assert "short scenes (6-9 words each)" in str(llm.feedbacks[2])
     assert any("word count" in rec.message.lower() for rec in caplog.records)
 
     # 2. If 2 expand rounds stay too short, regeneration attempts 2 and 3 still run cleanly!

@@ -20,6 +20,7 @@ class VoiceStyleConfig(BaseModel):
     pitch_hz: int = Field(ge=80, le=800)
     speaking_rate_wpm: int = Field(ge=80, le=220)
     kokoro_voice: str = "af_heart"
+    kokoro_voice_options: list[str] = Field(default_factory=list)
     kokoro_speed: float | None = Field(default=None, ge=0.5, le=2.0)
 
 
@@ -151,8 +152,12 @@ class AudienceSettings(BaseModel):
     target_age_max: int = Field(default=7, ge=3, le=14)
     reading_level: str = "ages_4_7_simple"
     max_words_per_sentence: int = Field(default=10, ge=4, le=25)
-    min_spoken_words: int = Field(default=75, ge=30, le=200)
-    max_spoken_words: int = Field(default=150, ge=60, le=250)
+    min_spoken_words: int = Field(default=68, ge=30, le=200)
+    max_spoken_words: int = Field(default=100, ge=60, le=250)
+    min_scenes: int = Field(default=8, ge=3, le=16)
+    max_scenes: int = Field(default=10, ge=4, le=20)
+    max_hook_words: int = Field(default=8, ge=2, le=16)
+    max_first_scene_words: int = Field(default=8, ge=2, le=16)
 
 
 class ProviderSelection(BaseModel):
@@ -180,6 +185,7 @@ class TopicSeedConfig(BaseModel):
     theme: str
     format: str
     category: str = "evergreen"
+    hook_type_hint: str | None = None
 
 
 class TopicsSettings(BaseModel):
@@ -190,16 +196,36 @@ class TopicsSettings(BaseModel):
 class RenderSettings(BaseModel):
     width: int = 1080
     height: int = 1920
-    fps: int = 30
+    fps: int = 24
     min_duration_sec: int = 30
-    max_duration_sec: int = 60
-    title_card_sec: float = 2.0
-    outro_card_sec: float = 2.0
-    caption_max_words_per_chunk: int = 4
+    max_duration_sec: int = 45
+    title_card_sec: float = 0.0
+    outro_card_sec: float = 0.8
+    initial_silence_sec: float = 0.15
+    inter_speaker_pause_sec: float = 0.20
+    same_speaker_pause_sec: float = 0.10
+    final_pause_sec: float = 0.25
+    voice_speed_multiplier: float = 1.0
+    caption_style: str = "highlight_pill_safe"
+    caption_max_words_per_chunk: int = 3
+    caption_safe_left_frac: float = 0.04
+    caption_safe_right_frac: float = 0.82
+    caption_safe_top_frac: float = 0.10
+    caption_safe_bottom_frac: float = 0.78
+    motion_style: str = "bob_squash_sway"
+    speaking_bob_px: float = 12.0
+    speaking_squash_amp: float = 0.075
+    speaking_sway_px: float = 12.0
+    listener_dim_factor: float = 0.68
+    listener_scale_factor: float = 0.78
+    scene_transition_sec: float = 0.20
     bgm_volume_db: float = -20.0
+    bgm_style: str = "auto"
     bgm_target_below_voice_db: float | None = 20.0
     min_voice_over_bgm_db: float = 6.0
     enable_bgm_ducking: bool = True
+    sfx_enabled: bool = True
+    sfx_volume_db: float = -15.0
     target_audio_sample_rate: int = 24000
     video_codec: str = "libx264"
     audio_codec: str = "aac"

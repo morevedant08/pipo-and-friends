@@ -36,7 +36,7 @@ class SceneLine(BaseModel):
     location: str = "garden"
     visual_prompt: str = ""
     action_hint: str = "cheerful"
-    motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
+    motion_effect: Literal["zoom_in", "zoom_out", "pan_left", "pan_right", "bounce"] = "zoom_in"
 
 
 class ScriptDraft(BaseModel):
@@ -118,6 +118,8 @@ class VoiceSynthesisResult(BaseModel):
     language: str = "en"
     sample_rate: int = 24000
     line_metrics: list[VoiceLineMetric] = Field(default_factory=list)
+    voice_ids_used: dict[str, str] = Field(default_factory=dict)
+    voice_speeds_used: dict[str, float] = Field(default_factory=dict)
 
 
 class VisualAsset(BaseModel):
@@ -127,7 +129,7 @@ class VisualAsset(BaseModel):
     image_path: str
     prompt_used: str
     character_ids: list[str]
-    motion_effect: Literal["zoom_in", "pan_left", "pan_right", "bounce"] = "zoom_in"
+    motion_effect: Literal["zoom_in", "zoom_out", "pan_left", "pan_right", "bounce"] = "zoom_in"
     provider_name: str
     composition_details: dict[str, Any] = Field(default_factory=dict)
 
@@ -141,11 +143,16 @@ class RenderResult(BaseModel):
     duration_sec: float = Field(gt=0.0, le=60.0)
     width: int = 1080
     height: int = 1920
-    fps: int = 30
+    fps: int = 24
     captions_count: int = 0
     ffmpeg_command: str = ""
     audio_debug_dir: str = ""
     audio_report_path: str = ""
+    music_style: str = "playful_marimba"
+    motion_style: str = "bob_squash_sway"
+    caption_style: str = "highlight_pill_safe"
+    camera_sequence: list[str] = Field(default_factory=list)
+    sfx_events: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SafetyCheckResult(BaseModel):
@@ -296,6 +303,7 @@ class BatchVideoMetadata(BaseModel):
     scene_timings: list[dict[str, Any]] = Field(default_factory=list)
     caption_timings: list[dict[str, Any]] = Field(default_factory=list)
     scene_composition: list[dict[str, Any]] = Field(default_factory=list)
+    quality_tags: dict[str, Any] = Field(default_factory=dict)
     created_at: str
 
 

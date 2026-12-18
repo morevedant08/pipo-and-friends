@@ -16,6 +16,8 @@ from app.schemas.pipeline import TopicCandidate, UploadRequest
 def test_mock_llm_generates_valid_scripts_across_all_formats(test_config: ConfigBundle) -> None:
     providers = build_providers(test_config)
     allowed_ids = test_config.character_bible.character_ids()
+    config_min = test_config.settings.audience.min_spoken_words
+    config_max = test_config.settings.audience.max_spoken_words
 
     for fmt in test_config.formats.formats:
         topic = TopicCandidate(
@@ -31,10 +33,14 @@ def test_mock_llm_generates_valid_scripts_across_all_formats(test_config: Config
             audience=test_config.settings.audience,
         )
         assert prompt
-        assert 75 <= draft.spoken_word_count <= 150, (
-            f"{fmt.id} word count={draft.spoken_word_count}"
+        assert config_min <= draft.spoken_word_count <= config_max, (
+            f"{fmt.id} word count={draft.spoken_word_count} outside [{config_min}, {config_max}]"
         )
-        assert 30.0 <= draft.estimated_duration_sec <= 60.0
+        assert (
+            float(test_config.settings.render.min_duration_sec)
+            <= draft.estimated_duration_sec
+            <= float(test_config.settings.render.max_duration_sec)
+        )
         for scene in draft.scenes:
             assert scene.speaker_id in allowed_ids
 

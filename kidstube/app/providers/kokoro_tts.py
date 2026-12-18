@@ -335,11 +335,12 @@ class KokoroTTSProvider(TTSProvider):
             return char.voice_style.kokoro_voice.strip()
         return "af_heart"
 
-    def resolve_speed(self, char: CharacterProfile) -> float:
+    def resolve_speed(self, char: CharacterProfile, multiplier: float = 1.0) -> float:
         if char.voice_style.kokoro_speed is not None:
-            return float(char.voice_style.kokoro_speed)
-        raw = float(char.voice_style.speaking_rate_wpm) / 135.0
-        return round(max(0.75, min(1.35, raw)), 2)
+            base = float(char.voice_style.kokoro_speed)
+        else:
+            base = float(char.voice_style.speaking_rate_wpm) / 135.0
+        return round(max(0.70, min(1.35, base * multiplier)), 2)
 
     def _resolve_local_kokoro_dir(self) -> Path | None:
         base_dir = self._models_dir
@@ -513,6 +514,13 @@ class KokoroTTSProvider(TTSProvider):
         script: ScriptDraft,
         bible: CharacterBible,
         output_dir: Path,
+        *,
+        initial_silence_sec: float = 0.15,
+        inter_speaker_pause_sec: float = 0.20,
+        same_speaker_pause_sec: float = 0.10,
+        final_pause_sec: float = 0.25,
+        voice_speed_multiplier: float = 1.0,
+        min_voice_sec: float = 30.5,
     ) -> VoiceSynthesisResult:
         output_dir.mkdir(parents=True, exist_ok=True)
         audio_dir = output_dir / "audio"
@@ -528,19 +536,24 @@ class KokoroTTSProvider(TTSProvider):
         for scene in script.scenes:
             segments.append((scene.scene_number, scene.speaker_id, scene.line))
 
-        combined_samples: list[int] = []
+        initial_samples = [0] * max(int(round(initial_silence_sec * self._sample_rate)), 0)
+        combined_samples: list[int] = [*initial_samples]
         unpadded_speech_samples: list[int] = []
         word_timings: list[WordTiming] = []
         scene_timings: list[SceneAudioTiming] = []
         line_metrics: list[VoiceLineMetric] = []
-        cursor_sec = 0.0
-        last_word_end = 0.0
+        voice_ids_used: dict[str, str] = {}
+        voice_speeds_used: dict[str, float] = {}
+        cursor_sec = len(combined_samples) / float(self._sample_rate)
+        last_word_end = cursor_sec
         total_words = 0
 
         for seg_idx, (scene_number, speaker_id, text) in enumerate(segments):
             char = bible.get_character(speaker_id)
             voice_id = self.resolve_voice_id(char, script.language)
-            speed = self.resolve_speed(char)
+            speed = self.resolve_speed(char, multiplier=voice_speed_multiplier)
+            voice_ids_used.setdefault(speaker_id, voice_id)
+            voice_speeds_used.setdefault(speaker_id, speed)
 
             seg_start = cursor_sec
             line_samples, tokens, chunk_count = self._synthesize_line(
@@ -619,8 +632,16 @@ class KokoroTTSProvider(TTSProvider):
                 )
 
             unpadded_speech_samples.extend(line_samples)
-            pause_sec = 0.45 if seg_idx < len(segments) - 1 else 0.80
-            pause_samples = [0] * int(round(pause_sec * self._sample_rate))
+            if seg_idx < len(segments) - 1:
+                next_speaker_id = segments[seg_idx + 1][1]
+                pause_sec = (
+                    inter_speaker_pause_sec
+                    if next_speaker_id != speaker_id
+                    else same_speaker_pause_sec
+                )
+            else:
+                pause_sec = final_pause_sec
+            pause_samples = [0] * max(int(round(pause_sec * self._sample_rate)), 0)
             seg_samples = [*line_samples, *pause_samples]
             seg_path = audio_dir / f"scene_{scene_number:02d}_{speaker_id}.wav"
             _write_pcm16_wav(seg_path, seg_samples, self._sample_rate)
@@ -653,7 +674,6 @@ class KokoroTTSProvider(TTSProvider):
                 f"rms={speech_stats.rms:.5f}).",
             )
 
-        min_voice_sec = 30.5
         if cursor_sec < min_voice_sec:
             pad_count = int(round((min_voice_sec - cursor_sec) * self._sample_rate))
             combined_samples.extend([0] * pad_count)
@@ -686,6 +706,8 @@ class KokoroTTSProvider(TTSProvider):
             language=script.language,
             sample_rate=self._sample_rate,
             line_metrics=line_metrics,
+            voice_ids_used=voice_ids_used,
+            voice_speeds_used=voice_speeds_used,
         )
 
 
@@ -769,6 +791,190 @@ def run_kokoro_character_voice_check(
         "voices": results,
     }
     report_path = out_dir / "voice_check_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    report["report_path"] = str(report_path)
+    return report
+
+
+_VOICE_LAB_SAMPLE_LINES: dict[str, str] = {
+    "pipo": "Watch out! Can tiny puddles bounce sunshine back up to us?",
+    "luna": "Fun fact time! Stars always shine steady high above Earth.",
+    "bobo": "Oopsie! My fuzzy sunhat landed inside the pancake batter!",
+    "grumpo": "Mine! Wait till our shared rainbow blocks reach the clouds!",
+    "trixy": "Wasn't me... okay, it was me sniffing blueberry muffins!",
+    "professor_hoot": "Hoo-hoo! Can you guess which night owl wears glasses?",
+}
+
+
+def run_voice_lab(
+    *,
+    bible: CharacterBible,
+    languages: LanguagesCatalog,
+    out_dir: Path,
+    language: str = "en",
+    provider: KokoroTTSProvider | None = None,
+    model_id: str = "hexgrad/Kokoro-82M",
+    use_mock: bool | None = None,
+    voice_speed_multiplier: float = 1.0,
+) -> dict[str, Any]:
+    """Render 1 sample sentence per character per voice option (`voice-lab`) for Mac listening."""
+    import html
+    import json
+    import math
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    active_kokoro: KokoroTTSProvider | None = provider
+    mode = "kokoro"
+
+    if use_mock is True:
+        mode = "mock"
+    else:
+        if active_kokoro is None:
+            active_kokoro = KokoroTTSProvider(model_id=model_id, languages=languages)
+        if use_mock is None:
+            try:
+                lang_code = active_kokoro.resolve_lang_code(language)
+                active_kokoro._get_pipeline(lang_code)
+            except Exception as exc:
+                logger.info("Kokoro unavailable locally (%s); using mock voice-lab synth.", exc)
+                mode = "mock"
+
+    entries: list[dict[str, Any]] = []
+    if mode == "kokoro" and active_kokoro is not None:
+        lang_code = active_kokoro.resolve_lang_code(language)
+        pipeline = active_kokoro._get_pipeline(lang_code)
+        sr = active_kokoro._sample_rate
+        for char in bible.characters:
+            default_vid = active_kokoro.resolve_voice_id(char, language)
+            candidates = list(
+                dict.fromkeys([default_vid, *char.voice_style.kokoro_voice_options])
+            )
+            speed = active_kokoro.resolve_speed(char, multiplier=voice_speed_multiplier)
+            sample_text = _VOICE_LAB_SAMPLE_LINES.get(
+                char.id,
+                f"Hello! I am {char.name}, speaking with {char.catchphrase}",
+            )
+            char_dir = out_dir / char.id
+            char_dir.mkdir(parents=True, exist_ok=True)
+            for opt_idx, vid in enumerate(candidates, start=1):
+                samples, _tok, chunks = active_kokoro._synthesize_line(
+                    pipeline=pipeline, text=sample_text, voice_id=vid, speed=speed
+                )
+                stats = compute_pcm16_stats(samples, sr)
+                suffix = "_default" if vid == default_vid else ""
+                wav_path = char_dir / f"{char.id}__opt{opt_idx}_{vid}{suffix}.wav"
+                _write_pcm16_wav(wav_path, samples, sr)
+                entries.append(
+                    {
+                        "character_id": char.id,
+                        "character_name": char.name,
+                        "option_index": opt_idx,
+                        "voice_id": vid,
+                        "is_default": vid == default_vid,
+                        "tone": char.voice_style.tone,
+                        "speed": speed,
+                        "chunks": chunks,
+                        "sample_text": sample_text,
+                        "duration_sec": round(stats.duration_sec, 3),
+                        "peak": round(stats.peak, 4),
+                        "rms": round(stats.rms, 5),
+                        "wav_path": str(wav_path),
+                        "rel_wav_path": str(wav_path.relative_to(out_dir)),
+                    }
+                )
+    else:
+        sr = 24000
+        for char in bible.characters:
+            default_vid = (
+                languages.languages[language].kokoro_voices.get(char.id, "")
+                if language in languages.languages
+                else ""
+            ) or char.voice_style.kokoro_voice
+            candidates = list(
+                dict.fromkeys([default_vid, *char.voice_style.kokoro_voice_options])
+            )
+            speed = round(
+                (char.voice_style.kokoro_speed or 0.92) * voice_speed_multiplier, 2
+            )
+            sample_text = _VOICE_LAB_SAMPLE_LINES.get(
+                char.id,
+                f"Hello! I am {char.name}, speaking with {char.catchphrase}",
+            )
+            words = sample_text.split()
+            char_dir = out_dir / char.id
+            char_dir.mkdir(parents=True, exist_ok=True)
+            for opt_idx, vid in enumerate(candidates, start=1):
+                pitch_shift = (opt_idx - 1) * (18.0 if opt_idx % 2 == 1 else -15.0)
+                freq = max(130.0, float(char.voice_style.pitch_hz) + pitch_shift)
+                samples = []
+                for w_idx, word in enumerate(words):
+                    dur = max(0.18, min(0.45, len(word) * 0.045 / max(speed, 0.6)))
+                    n_s = int(dur * sr)
+                    for i in range(n_s):
+                        u = i / max(n_s - 1, 1)
+                        env = math.sin(math.pi * u) ** 0.7
+                        tone = 0.68 * math.sin(2.0 * math.pi * (freq + w_idx * 4.0) * (i / sr))
+                        tone += 0.22 * math.sin(4.0 * math.pi * freq * (i / sr))
+                        samples.append(max(-32767, min(32767, int(0.32 * env * tone * 32767))))
+                    samples.extend([0] * int(0.06 * sr))
+                stats = compute_pcm16_stats(samples, sr)
+                suffix = "_default" if vid == default_vid else ""
+                wav_path = char_dir / f"{char.id}__opt{opt_idx}_{vid}{suffix}.wav"
+                _write_pcm16_wav(wav_path, samples, sr)
+                entries.append(
+                    {
+                        "character_id": char.id,
+                        "character_name": char.name,
+                        "option_index": opt_idx,
+                        "voice_id": vid,
+                        "is_default": vid == default_vid,
+                        "tone": char.voice_style.tone,
+                        "speed": speed,
+                        "chunks": 1,
+                        "sample_text": sample_text,
+                        "duration_sec": round(stats.duration_sec, 3),
+                        "peak": round(stats.peak, 4),
+                        "rms": round(stats.rms, 5),
+                        "wav_path": str(wav_path),
+                        "rel_wav_path": str(wav_path.relative_to(out_dir)),
+                    }
+                )
+
+    html_cards = []
+    for item in entries:
+        badge = " <strong>[DEFAULT]</strong>" if item["is_default"] else ""
+        rel_wav = html.escape(str(item["rel_wav_path"]))
+        sample_txt = html.escape(str(item["sample_text"]))
+        html_cards.append(
+            "<div style='border:1px solid #ddd;border-radius:10px;padding:12px;margin:10px 0;'>"
+            f"<div><strong>{html.escape(str(item['character_name']))}</strong> "
+            f"<code>{html.escape(str(item['voice_id']))}</code>{badge} "
+            f"(opt {item['option_index']}, speed={item['speed']}, "
+            f"dur={item['duration_sec']}s)</div>"
+            f"<div style='color:#555;margin:4px 0;'>{sample_txt}</div>"
+            f"<audio controls preload='none' src='{rel_wav}'></audio>"
+            "</div>"
+        )
+    html_path = out_dir / "index.html"
+    body_style = "font-family:system-ui;max-width:820px;margin:24px auto;"
+    html_path.write_text(
+        f"<!doctype html><html><body style='{body_style}'>"
+        f"<h1>Pipo &amp; Friends Voice Lab ({html.escape(mode)})</h1>"
+        + "\n".join(html_cards)
+        + "</body></html>",
+        encoding="utf-8",
+    )
+
+    report = {
+        "provider": mode,
+        "language": language,
+        "sample_rate": sr,
+        "total_samples": len(entries),
+        "characters": len(bible.characters),
+        "html_index": str(html_path),
+        "entries": entries,
+    }
+    report_path = out_dir / "voice_lab_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     report["report_path"] = str(report_path)
     return report

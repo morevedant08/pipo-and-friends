@@ -14,7 +14,11 @@ from app.core.logging import setup_logging
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.pipeline.batch import run_batch_pipeline
 from app.pipeline.runner import run_mock_pipeline
-from app.providers.kokoro_tts import KokoroTTSProvider, run_kokoro_character_voice_check
+from app.providers.kokoro_tts import (
+    KokoroTTSProvider,
+    run_kokoro_character_voice_check,
+    run_voice_lab,
+)
 from app.providers.youtube_api import YouTubeAPIProvider, YouTubeUploadError
 from app.publish.kaggle_fetch import (
     fetch_kaggle_batch,
@@ -317,6 +321,32 @@ def _build_parser() -> argparse.ArgumentParser:
         "--language",
         default=None,
         help="Language code override (defaults to settings.channel.default_language)",
+    )
+
+    voice_lab_cmd = sub.add_parser(
+        "voice-lab",
+        help="Render 1 sample sentence per character for all 3 Kokoro voice options",
+    )
+    voice_lab_cmd.add_argument(
+        "--out",
+        default=None,
+        help="Output directory (defaults to data/voice_lab)",
+    )
+    voice_lab_cmd.add_argument(
+        "--language",
+        default=None,
+        help="Language code override (defaults to settings.channel.default_language)",
+    )
+    voice_lab_cmd.add_argument(
+        "--mock",
+        action="store_true",
+        help="Force offline mock voice previews instead of Kokoro",
+    )
+    voice_lab_cmd.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit full JSON voice-lab report",
     )
 
     verify_cmd = sub.add_parser(
@@ -768,6 +798,51 @@ def main(argv: list[str] | None = None) -> int:
             provider=provider,
         )
         print(json.dumps(voice_report, indent=2))
+        return 0
+
+    if args.command == "voice-lab":
+        lang = args.language or config.settings.channel.default_language
+        out_dir = Path(args.out) if args.out else (config.data_dir / "voice_lab")
+        if args.mock:
+            use_mock: bool | None = True
+        elif config.effective_tts_provider == "mock":
+            use_mock = True
+        else:
+            use_mock = None
+        lab_provider: KokoroTTSProvider | None = (
+            None
+            if use_mock is True
+            else KokoroTTSProvider(
+                model_id=config.settings.kaggle.tts_model_id,
+                languages=config.languages,
+            )
+        )
+        lab_report = run_voice_lab(
+            bible=config.character_bible,
+            languages=config.languages,
+            out_dir=out_dir,
+            language=lang,
+            provider=lab_provider,
+            use_mock=use_mock,
+            voice_speed_multiplier=config.settings.render.voice_speed_multiplier,
+        )
+        if args.as_json:
+            print(json.dumps(lab_report, indent=2))
+        else:
+            print(
+                f"=== kidstube voice-lab ({lab_report['provider']}) ===\n"
+                f"Rendered {lab_report['total_samples']} samples across "
+                f"{lab_report['characters']} characters -> {out_dir}\n"
+                f"Player HTML: {lab_report['html_index']}\n"
+                f"Report JSON: {lab_report['report_path']}"
+            )
+            for item in lab_report["entries"]:
+                mark = " *DEFAULT*" if item["is_default"] else ""
+                print(
+                    f"  - {item['character_id']:14s} opt{item['option_index']} "
+                    f"{item['voice_id']:10s} speed={item['speed']:.2f} "
+                    f"dur={item['duration_sec']:.2f}s{mark} -> {item['rel_wav_path']}"
+                )
         return 0
 
     if args.command == "verify-batch":

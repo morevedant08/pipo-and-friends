@@ -1,5 +1,4 @@
 ### Format Guidance: Quiz Time
 - Topic: **{topic_title}** — {topic_theme}
-- Have Professor Hoot (or Pipo/Luna) open in the first 2 seconds with a fun riddle or 3-choice question.
-- Include friendly clues, a lively "3, 2, 1!" pause prompt so kids can shout out their guess, and an upbeat reveal.
-- State only clear, accurate, age-simple facts; avoid unverified numbers or exaggerated superlatives.
+- Open immediately with a playful riddle `hook` (max 8 words, never a greeting) and Scene 1 (`<= 8` words) in an action pose.
+- Write 8–10 crisp scenes (5–10 words each, 70–95 words total): a 3-choice puzzle, one funny silly guess from Bobo, one catchphrase used once, a lively "3, 2, 1!" shout, clear reveal, and a short repeatable kid cheer! Avoid unverified stats.
