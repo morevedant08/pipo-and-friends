@@ -1368,5 +1368,45 @@ def test_expand_guidance_for_8scene_short_lines_and_recommended_hook(
     assert outcome.attempt_number == 1
     assert outcome.too_short_expanded_count == 1
     assert "do NOT exceed 10 scenes!" in str(llm.feedbacks[1])
+    assert "Scenes 2, 3, 4, 5, 6, 7, 8 have <8 words" in str(llm.feedbacks[1])
+
+
+def test_fuzzy_typos_collective_speaker_and_unknown_still_rejected(
+    test_config: ConfigBundle,
+) -> None:
+    payload = _valid_story_raw_dict()
+    payload["scenes"][0]["emotion"] = "talkng"
+    payload["scenes"][1]["emotion"] = "understanding"
+    payload["scenes"][2]["speaker"] = "boboo"
+    payload["scenes"][3]["speaker"] = "all"
+
+    parsed = parse_script_draft_json(
+        json.dumps(payload),
+        bible=test_config.character_bible,
+        assets=test_config.assets,
+    )
+    assert parsed.scenes[0].emotion == "talking"
+    assert parsed.scenes[1].emotion == "talking"
+    assert parsed.scenes[2].speaker_id == "bobo"
+    assert parsed.scenes[3].speaker_id == "pipo"
+
+    # Totally unknown speakers or bogus emotions must STILL fail cleanly
+    bad_speaker = json.loads(json.dumps(payload))
+    bad_speaker["scenes"][0]["speaker"] = "mickey_mouse"
+    with pytest.raises(ScriptParseError):
+        parse_script_draft_json(
+            json.dumps(bad_speaker),
+            bible=test_config.character_bible,
+            assets=test_config.assets,
+        )
+
+    bad_emo = json.loads(json.dumps(payload))
+    bad_emo["scenes"][0]["emotion"] = "pineapple"
+    with pytest.raises(ScriptParseError):
+        parse_script_draft_json(
+            json.dumps(bad_emo),
+            bible=test_config.character_bible,
+            assets=test_config.assets,
+        )
 
 

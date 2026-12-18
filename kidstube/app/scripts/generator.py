@@ -161,6 +161,12 @@ def _format_retry_feedback(
         f"Attempt {attempt} was rejected. Fix ALL of the following issues and return valid JSON:",
         bullet_list,
     ]
+    if any("greeting" in err.lower() for err in errors):
+        lines.append(
+            "- CRITICAL Greeting Fix: NEVER start hook or Scene 1 with 'Hi', 'Hello', "
+            "'Welcome', or 'Hey friends'. Start mid-action with an exclamation like "
+            "'Whoa! Purple crumbs lead under the cookie jar!'."
+        )
     if config is not None:
         speakers = ", ".join(sorted(config.character_bible.character_ids()))
         emotions = ", ".join(get_allowed_emotions(config.assets))
@@ -221,15 +227,27 @@ def _build_length_followup_prompt(
         avg_words = current_words / max(1, n_scenes)
         if n_scenes >= 8:
             max_add = max(0, 10 - n_scenes)
+            short_idxs = [
+                s.scene_number
+                for s in draft.scenes
+                if s.scene_number >= 2 and len(s.line.split()) < 8
+            ]
+            if not short_idxs:
+                short_idxs = [s.scene_number for s in draft.scenes if len(s.line.split()) < 8]
+            short_hint = (
+                f" Scenes {', '.join(map(str, short_idxs))} have <8 words right now."
+                if short_idxs
+                else ""
+            )
             msg = (
                 f"Here is your script (JSON):\n{compact_json}\n\n"
                 f"It has {n_scenes} scenes and only {current_words} spoken words "
                 f"(average {avg_words:.1f} words/scene); target 72-94 spoken words "
                 f"(allowed range {min_words}-{max_words}). Keep 8-10 scenes TOTAL "
                 f"(add at most {max_add} scenes; do NOT exceed 10 scenes!) "
-                "and keep Scene 1 <=8 words. "
-                "Expand each short Scenes 2+ line to 8-10 words of spoken dialogue "
-                "(2 crisp short sentences per scene, never 4-word descriptions!) "
+                f"and keep Scene 1 <=8 words.{short_hint} "
+                "Expand EACH short Scenes 2+ line to 9-10 words of spoken dialogue "
+                "(e.g. turn a 4-word line into 2 brisk dialogue sentences totaling 9 words!) "
                 "with a clear problem, funny moment, and repeatable kid say-along line. "
                 "Use ONLY allowed emotion IDs "
                 "(happy, sad, surprised, talking, walking, naughty_grin), and return the full JSON."

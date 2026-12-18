@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -163,6 +164,9 @@ _EMOTION_SYNONYMS = {
     "friendly": "happy",
     "warm": "happy",
     "warmly": "happy",
+    "comforting": "happy",
+    "nodding": "happy",
+    "waving": "happy",
     "kindly": "happy",
     "reassured": "happy",
     "gentle": "happy",
@@ -234,7 +238,10 @@ _EMOTION_SYNONYMS = {
     "thoughtful": "talking",
     "pondering": "talking",
     "reflective": "talking",
+    "understanding": "talking",
     "knowledgeable": "talking",
+    "knowingly": "talking",
+    "whispering": "talking",
     "informative": "talking",
     "educational": "talking",
     "studious": "talking",
@@ -762,7 +769,23 @@ def _resolve_speaker(
             if tok_norm and tok_norm not in {"professor"}:
                 alias_map.setdefault(tok_norm, (ch.id, ch.name))
     alias_map["prof_hoot"] = alias_map.get("professor_hoot", ("professor_hoot", "Professor Hoot"))
-    return alias_map.get(norm)
+    if norm in alias_map:
+        return alias_map[norm]
+
+    # Map chorus/group cues ("all", "everyone") cleanly to lead character instead of crashing JSON
+    if norm in {"all", "everyone", "everybody", "friends", "kids", "both", "narrator"}:
+        lead = alias_map.get("pipo") or (bible.characters[0].id, bible.characters[0].name)
+        logger.warning("Mapped collective/narrator speaker %r -> '%s'.", raw_speaker, lead[0])
+        return lead
+
+    # Repair small 1-2 character typos ("boboo" -> "bobo") without accepting unrelated unknown names
+    canonical_ids = [ch.id for ch in bible.characters]
+    close_ids = difflib.get_close_matches(norm, canonical_ids, n=1, cutoff=0.80)
+    if close_ids and close_ids[0] in alias_map:
+        target = alias_map[close_ids[0]]
+        logger.warning("Mapped fuzzy speaker typo %r -> '%s'.", raw_speaker, target[0])
+        return target
+    return None
 
 
 def _resolve_approved_manifest_index(
@@ -829,6 +852,12 @@ def map_emotion_to_pose(
     canonical: str | None = (
         norm if norm in allowed_emotions else _EMOTION_SYNONYMS.get(norm)
     )
+    if canonical is None:
+        pool = [*allowed_emotions, *_EMOTION_SYNONYMS]
+        close = difflib.get_close_matches(norm, pool, n=1, cutoff=0.80)
+        if close:
+            match = close[0]
+            canonical = match if match in allowed_emotions else _EMOTION_SYNONYMS.get(match)
     if canonical is None:
         return None
 
